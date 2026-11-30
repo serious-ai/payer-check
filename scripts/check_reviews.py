@@ -9,8 +9,12 @@ in two shapes, each on only when its folder exists:
 - Pull requests (`reviews/` exists): the branch needs reviews/<branch>.md whose first line is
   "Verdict: ready" and which names the commit it reviewed on a "Reviewed: <40-character sha>"
   line. Only review files (reviews/, out/reviews/) may change after that commit, so a review
-  can't go stale. In GitHub the branch check runs on pull requests (set PR_HEAD_SHA to the
-  pull request's head commit). Run locally, it checks the current branch. Main is skipped.
+  can't go stale. In GitHub the branch check runs on every pull request, whatever its head
+  branch is called (a fork's main too), and a push reads no branch review (set PR_HEAD_SHA to
+  the pull request's head commit). Run locally, it checks the current branch, and skips main,
+  master and a detached HEAD.
+
+On success the last line says what was read. The workflow posts it as the `review` status.
 
 Run: python3 scripts/check_reviews.py
 """
@@ -22,6 +26,7 @@ from pathlib import Path
 
 root = Path(__file__).resolve().parent.parent
 problems = []
+read = []
 
 
 def git(*args):
@@ -35,22 +40,26 @@ def first_lines(path):
 
 out = root / "out"
 if out.is_dir():
-    for f in sorted(out.glob("*.md")):
-        if f.name == "README.md":
-            continue
+    outputs = [f for f in sorted(out.glob("*.md")) if f.name != "README.md"]
+    for f in outputs:
         review = out / "reviews" / f.name
         if not review.is_file():
             problems.append(f"out/{f.name}: no review. Run the reviewer subagent on it.")
         elif first_lines(review)[:1] != ["Verdict: ready"]:
             problems.append(f"out/{f.name}: review is not 'Verdict: ready'. Fix the Important findings and re-run the reviewer.")
+    read.append(f"{len(outputs)} out/ file(s) with a ready review")
 
 if (root / "reviews").is_dir():
-    in_ci = bool(os.environ.get("GITHUB_ACTIONS"))
-    if in_ci:
-        branch = os.environ.get("GITHUB_HEAD_REF", "") if os.environ.get("GITHUB_EVENT_NAME") == "pull_request" else ""
+    if os.environ.get("GITHUB_ACTIONS"):
+        pull_request = os.environ.get("GITHUB_EVENT_NAME") == "pull_request"
+        branch = os.environ.get("GITHUB_HEAD_REF", "") if pull_request else ""
+        if pull_request and not branch:
+            problems.append("GITHUB_HEAD_REF is empty on a pull request, so no branch review could be read.")
     else:
         branch = git("rev-parse", "--abbrev-ref", "HEAD") or ""
-    if branch and branch not in ("main", "master", "HEAD"):
+        if branch in ("main", "master", "HEAD"):
+            branch = ""
+    if branch:
         review = root / "reviews" / f"{branch}.md"
         if not review.is_file():
             problems.append(f"reviews/{branch}.md: missing. Commit the work, then run the reviewer subagent on this branch.")
@@ -70,6 +79,10 @@ if (root / "reviews").is_dir():
                 stale = [p for p in diff.splitlines() if p and not p.startswith(("reviews/", "out/reviews/"))]
                 if stale:
                     problems.append(f"reviews/{branch}.md: reviewed {reviewed[:7]}, but {', '.join(stale[:5])} changed since. Re-run the reviewer.")
+                else:
+                    read.append(f"Fable review ready for {head[:7]}")
+    else:
+        read.append("no branch review read (only pull requests need one)")
 
-print("\n".join(problems) or "reviews: ok, every piece of work has a ready Fable review")
+print("\n".join(problems) or ", ".join(read) or "nothing to review (no out/ or reviews/ folder)")
 sys.exit(1 if problems else 0)
