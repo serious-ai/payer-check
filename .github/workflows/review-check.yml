@@ -23,10 +23,13 @@ jobs:
         # passes, so no failure email goes out. A review that says changes needed, one naming a
         # commit the branch no longer has (a force-push dropped it), or any other problem sets
         # failure and fails the job. Only a clean run of check_reviews.py sets success, with the
-        # script's last line (what it read) as the description. Every pull request is checked,
-        # whatever its head branch is called. The status holds a merge only once branch
-        # protection on main requires `review`. A fresh copy of the starter has none, and a
-        # private repo on GitHub Free can't have it.
+        # script's line saying what it read as the description. Every pull request from a branch
+        # in this repo is checked, whatever the branch is called. A fork's pull request gets a
+        # read-only token, so the post below fails and no status lands. A pull request runs its
+        # own copy of this step and the script, so its review reads any change to them. The
+        # status holds a merge only once branch protection on main requires `review` from GitHub
+        # Actions. A fresh copy of the starter has none, and a private repo on GitHub Free
+        # can't have it.
         env:
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           SHA: ${{ github.event.pull_request.head.sha || github.sha }}

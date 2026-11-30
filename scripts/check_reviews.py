@@ -10,11 +10,16 @@ in two shapes, each on only when its folder exists:
   "Verdict: ready" and which names the commit it reviewed on a "Reviewed: <40-character sha>"
   line. Only review files (reviews/, out/reviews/) may change after that commit, so a review
   can't go stale. In GitHub the branch check runs on every pull request, whatever its head
-  branch is called (a fork's main too), and a push reads no branch review (set PR_HEAD_SHA to
-  the pull request's head commit). Run locally, it checks the current branch, and skips main,
-  master and a detached HEAD.
+  branch is called, and a push reads no branch review (set PR_HEAD_SHA to the pull request's
+  head commit). A pull request that drops reviews/ while its base branch has it fails. Run
+  locally, it checks the current branch, and skips main, master and a detached HEAD.
 
-On success the last line says what was read. The workflow posts it as the `review` status.
+A pull request runs its own copy of this script and the workflow, so one that edits either is
+judged by its own version. Its review is what catches that, so a reviewer reads any change to
+them first.
+
+On success it prints one line starting "reviews: ok, " that says what was read. The workflow
+posts that line as the `review` status.
 
 Run: python3 scripts/check_reviews.py
 """
@@ -49,9 +54,14 @@ if out.is_dir():
             problems.append(f"out/{f.name}: review is not 'Verdict: ready'. Fix the Important findings and re-run the reviewer.")
     read.append(f"{len(outputs)} out/ file(s) with a ready review")
 
+in_ci = bool(os.environ.get("GITHUB_ACTIONS"))
+pull_request = in_ci and os.environ.get("GITHUB_EVENT_NAME") == "pull_request"
+base = os.environ.get("GITHUB_BASE_REF", "")
+if pull_request and not (root / "reviews").is_dir() and base and git("cat-file", "-e", f"origin/{base}:reviews") is not None:
+    problems.append(f"reviews/ is gone on this pull request, but {base} has it. Restore the folder, since it turns the review check on.")
+
 if (root / "reviews").is_dir():
-    if os.environ.get("GITHUB_ACTIONS"):
-        pull_request = os.environ.get("GITHUB_EVENT_NAME") == "pull_request"
+    if in_ci:
         branch = os.environ.get("GITHUB_HEAD_REF", "") if pull_request else ""
         if pull_request and not branch:
             problems.append("GITHUB_HEAD_REF is empty on a pull request, so no branch review could be read.")
@@ -84,5 +94,5 @@ if (root / "reviews").is_dir():
     else:
         read.append("no branch review read (only pull requests need one)")
 
-print("\n".join(problems) or ", ".join(read) or "nothing to review (no out/ or reviews/ folder)")
+print("\n".join(problems) or "reviews: ok, " + (", ".join(read) or "nothing to review (no out/ or reviews/ folder)"))
 sys.exit(1 if problems else 0)
