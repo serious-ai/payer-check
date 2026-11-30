@@ -1,4 +1,5 @@
 # GitHub Pages builds the site from this repo's root. Keep the agent and review files off it.
+theme: jekyll-theme-primer
 exclude:
   - CLAUDE.md
   - reviews
