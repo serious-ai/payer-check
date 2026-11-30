@@ -8,6 +8,9 @@ on:
 jobs:
   check:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      statuses: write
     steps:
       - uses: actions/checkout@v4
         with:
@@ -15,7 +18,31 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Check every piece of work has a ready Fable review
+      - name: Post the Fable review status (pending until a ready review covers the head commit)
+        # Waits instead of failing: a missing or out-of-date review sets the `review` commit
+        # status to pending and the job passes, so no failure email goes out. A review that
+        # says changes needed, or any other problem, sets failure and fails the job. Only a
+        # clean run of check_reviews.py sets success. Branch protection requires `review`,
+        # so a pending or missing status blocks the merge.
         env:
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: python3 scripts/check_reviews.py
+          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set +e
+          out=$(python3 scripts/check_reviews.py)
+          code=$?
+          set -e
+          echo "$out"
+          if [ "$code" -eq 0 ]; then
+            state=success; desc="Fable review ready for ${SHA:0:7}"
+          elif [ -n "$out" ] && ! printf '%s\n' "$out" | grep -qvE ': (missing|no review)\. |, but .* changed since\. Re-run the reviewer\.$'; then
+            state=pending; desc="Waiting for a Fable review of ${SHA:0:7}"
+          else
+            state=failure; desc=$(printf '%s\n' "$out" | head -n 1 | cut -c1-120)
+            [ -n "$desc" ] || desc="check_reviews.py failed with no output, see the run log"
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/statuses/$SHA" -f state="$state" -f context=review \
+            -f description="$desc" -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" >/dev/null
+          echo "review status on $SHA: $state"
+          [ "$state" != failure ]
