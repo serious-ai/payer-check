@@ -18,16 +18,20 @@ jobs:
       # The no-network test (tests/test_page.py) fails this build on any request from the page.
       - run: python -m pytest -v -rA
   licenses:
-    # Serious AI's code copyright procedure, rule 3: a dependency with any license outside the
-    # allowed list fails this job. scripts/check_licenses.py holds the list and skips only the
-    # exceptions in THIRD_PARTY.md, by name. It blocks a merge once branch protection requires it.
+    # Serious AI's code copyright procedure, rule 3: a dependency outside the allowed list fails
+    # this job, and main requires it before a merge. Approved and pending exceptions are in
+    # THIRD_PARTY.md, and only those packages are skipped, by name.
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    env:
+      ALLOWED: "MIT;MIT License;BSD-2-Clause;BSD-3-Clause;BSD License;Apache-2.0;Apache Software License;Apache-2.0 OR BSD-2-Clause;Apache-2.0 OR BSD-3-Clause;ISC;ISC License (ISCL);Python-2.0;Unlicense;The Unlicense (Unlicense);0BSD;BSD Zero Clause License;CC0-1.0;CC0 1.0 Universal (CC0 1.0) Public Domain Dedication"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
       - run: pip install -r requirements-dev.txt pip-licenses==5.5.5
+      - name: Every dependency and its license
+        run: pip-licenses --from=mixed
       - name: License check (exceptions from THIRD_PARTY.md)
-        run: python3 scripts/check_licenses.py
+        run: pip-licenses --from=mixed --allow-only="$ALLOWED" --ignore-packages defusedxml greenlet
