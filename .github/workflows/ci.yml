@@ -20,11 +20,14 @@ jobs:
   licenses:
     # Serious AI's code copyright procedure, rule 3: a dependency outside the allowed list fails
     # this job, and main requires it before a merge. Approved and pending exceptions are in
-    # THIRD_PARTY.md, and only those packages are skipped, by name.
+    # THIRD_PARTY.md, and only those packages are skipped, by name. A package that lists several
+    # licenses passes the allow-only step when any one is allowed, so the last step fails it
+    # when any one is copyleft.
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
-      ALLOWED: "MIT;MIT License;BSD-2-Clause;BSD-3-Clause;BSD License;Apache-2.0;Apache Software License;Apache-2.0 OR BSD-2-Clause;Apache-2.0 OR BSD-3-Clause;ISC;ISC License (ISCL);Python-2.0;Unlicense;The Unlicense (Unlicense);0BSD;BSD Zero Clause License;CC0-1.0;CC0 1.0 Universal (CC0 1.0) Public Domain Dedication"
+      ALLOWED: "MIT;MIT License;BSD-2-Clause;BSD-3-Clause;BSD License;Apache-2.0;Apache-2.0 OR BSD-2-Clause;Apache-2.0 OR BSD-3-Clause;ISC;ISC License (ISCL);Python-2.0;Unlicense;The Unlicense (Unlicense);0BSD;Zero-Clause BSD (0BSD);CC0-1.0;CC0 1.0 Universal (CC0 1.0) Public Domain Dedication"
+      DENIED: "GPL;General Public License;SSPL;Server Side Public;MPL-;Mozilla Public;EUPL;CDDL;Common Development;Eclipse Public"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -35,3 +38,5 @@ jobs:
         run: pip-licenses --from=mixed
       - name: License check (exceptions from THIRD_PARTY.md)
         run: pip-licenses --from=mixed --allow-only="$ALLOWED" --ignore-packages defusedxml greenlet
+      - name: No copyleft license anywhere, even beside an allowed one
+        run: pip-licenses --from=mixed --partial-match --fail-on="$DENIED"
