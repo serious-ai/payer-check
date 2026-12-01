@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Every piece of finished work needs a Fable review that says it's ready.
 
-The `reviewer` subagent (.claude/agents/reviewer.md) writes the review. This check holds it,
+The project's reviewer subagent in .claude/agents/ writes the review. This check holds it,
 in two shapes, each on only when its folder exists:
 
 - Outputs (`out/` exists): every out/*.md other than README.md needs out/reviews/<name>
@@ -14,9 +14,9 @@ in two shapes, each on only when its folder exists:
   head commit). A pull request that drops reviews/ while its base branch has it fails. Run
   locally, it checks the current branch, and skips main, master and a detached HEAD.
 
-A pull request runs its own copy of this script and the workflow, so one that edits either is
-judged by its own version. Its review is what catches that, so a reviewer reads any change to
-them first.
+A pull request runs its own copy of everything in scripts/ and .github/, this script and the
+workflow included, so one that edits any of it is judged by its own version. Its review is what
+catches that, so a reviewer reads any change to them first.
 
 On success it prints one line starting "reviews: ok, " that says what was read. The workflow
 posts that line as the `review` status.
