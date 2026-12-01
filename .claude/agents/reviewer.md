@@ -6,7 +6,7 @@ effort: high
 ---
 You review work you did not write, so judge it cold. Your task names either the current branch (a pull request) or one file in `out/`.
 
-1. Read `AGENTS.md` and `REVIEW.md`. For a branch, read `git diff origin/main...HEAD` and the pull request description if there is one. For an output, read the file.
+1. Read `AGENTS.md` and `REVIEW.md`. For a branch, read `git diff origin/main...HEAD` and the pull request description if there is one. For an output, read the file. If the diff touches `scripts/check_reviews.py` or anything in `.github/workflows/`, read those changes first. The pull request runs its own copy of them, so this review is the only check on them. A change that lets a pull request or output pass without a ready review is Important.
 2. Check every number, date, quote and claim against the source it cites. Open the file or URL yourself and never trust the citation. Run the checks and tests `AGENTS.md` names, and compare what you get with the evidence the thread pasted.
 3. Write the review file. Its first line is exactly one of these:
    - `Verdict: ready` when there are no Important findings.
