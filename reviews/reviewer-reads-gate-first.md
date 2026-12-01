@@ -1,29 +1,53 @@
-Verdict: changes needed (round 3, owner decides)
-Reviewed: 9bbeee59d077c9bd5bba9d40b19fe71b01746aa5
+Verdict: ready
+Reviewed: d4df1eb7890cb73d898db7f7e451f9dd3eced534
 
-Round 3, December 1, 2026. The branch is unchanged since round 2, still at `9bbeee5`, so this round covers the rewritten pull request description and nothing else. It confirms each round 2 fix and raises nothing new. The round 1 review is in the branch history at `272efb3`. The round 2 review was not committed, and its findings are restated below.
+Round 4, December 1, 2026. This is the confirm-only pass that follows round 3, where one item went to the owner. It checks that item, raises nothing new and writes the final verdict. Earlier rounds are in the branch history: round 1 at `272efb3` and round 3 at `d4df1eb`.
 
-The commit has had no Important finding in any round. One part of round 2's Important finding is still open. No commit can close it and the thread can't either, so it goes to the owner.
+No Important finding is open.
 
-## Waiting on the owner
+## What was reviewed
 
-**Delete one revision from the description's edit history on pull request 14.** The revision saved at 17:05:56 UTC on December 1, 2026 still holds the private repository's name. GitHub shows a public pull request's edit history to any reader, so the name is still readable there. Deleting a revision is a click in the description's "edited" menu on github.com, and GitHub's API offers no way to do it. Once it is gone, one more pass confirms it and writes the final verdict. The owner can also decide the name may stay, and that settles it the same way.
+The head commit is `d4df1eb`. The last commit that changed anything outside this file is `9bbeee5`, which rounds 2 and 3 reviewed. `git diff --name-only 9bbeee5 HEAD` lists this file and nothing else, so `.claude/agents/reviewer.md`, `reviews/README.md`, `scripts/check_reviews.py` and `.github/` are exactly as round 2 read them.
 
-## Round 2 findings
+## The item that waited on the owner
 
-- **Important 1, half fixed.** Round 2 found that the description named a private repository, against `CLAUDE.md:3`. The fix had two parts.
-  - **The name is out of the description.** The last line of "What was added" now reads "The reviewer file is in the starter's shared set." A search of the description for private repository names, local paths and email addresses finds none.
-  - **The earlier revision is still in the edit history.** The history lists five revisions, none deleted, and the one from 17:05:56 UTC still contains the name. This is the open item above.
-- **Nit 1, taken.** The description no longer says the check job runs every file in `scripts/`, and the `check_brief.py` example is gone. It now says the gate runs code from the pull request's own `scripts/` folder, so a new `scripts/subprocess.py` reached `review` success in a local run. Round 2's test in a throwaway clone showed the same thing. The message of `9bbeee5` keeps the old wording, which round 2 said can stay.
-- **Nit 2, taken.** The sentence about the owner reading the diff before merge is gone.
+Round 3 left one thing open: a revision in the pull request description's edit history, saved at 17:05:56 UTC, still held a private repository's name. The owner has deleted it.
 
-## Round 1 findings
+Read through GitHub's GraphQL API on December 1, 2026, the `userContentEdits` of pull request 14:
 
-Both Important findings stayed fixed. The description still has its "What was deleted" and "Decisions for the owner" sections, and the pull request is still a draft.
+| Revision saved (UTC) | State | Private details found |
+| --- | --- | --- |
+| 16:56:44 | live | none |
+| 17:03:17 | live | none |
+| 17:05:56 | deleted at 19:37:50 by the repository owner, and its diff now returns only the word "deleted" | nothing left to read |
+| 17:09:40 | live | none |
+| 17:10:26 | live, the current description | none |
+
+Each live revision and the current description were searched for private repository names, client and prospect names, local paths and email addresses. Nothing turned up. The title has none, the pull request has no comments and no reviews, and the four commit messages on the branch have none.
+
+With that, both halves of round 2's Important finding are fixed. `CLAUDE.md:3` holds for this pull request.
+
+## Earlier findings, final state
+
+- **Round 1, Important 1 (description left out what was deleted and what the owner decides).** Fixed in round 2 and still in place.
+- **Round 1, Important 2 (opened ready before any review).** Fixed in round 2. The pull request is still a draft.
+- **Round 2, Important 1 (private repository name in the description).** Fixed, as above.
+- **Nits.** Round 1's nits 1, 2 and 4 and round 2's nits 1 and 2 were taken. Round 1's nit 3 was partly taken and stays optional.
 
 ## Checks
 
-- `git rev-parse HEAD` gives `9bbeee59d077c9bd5bba9d40b19fe71b01746aa5`, the same as the pushed branch, and the only uncommitted file is this one.
-- `python3 scripts/check_reviews.py` prints `reviews/reviewer-reads-gate-first.md: not 'Verdict: ready'. Fix the Important findings and re-run the reviewer.` and exits 1, as it should until the final pass.
-- The push run on this commit passed with `169 passed in 60.02s`, and `licenses` passed on both runs. The `test` job on the pull request run was still in progress when this was written.
-- The rewritten description holds no em dash and no semicolon.
+- Before this file was written, with the round 3 review in place, `python3 scripts/check_reviews.py` printed `reviews/reviewer-reads-gate-first.md: not 'Verdict: ready'. Fix the Important findings and re-run the reviewer.` and exited 1. The runner posted `review` as failure on `d4df1eb` with the same line, as the docs say it does for a changes-needed review.
+- With this file in place, run on the branch with `PR_HEAD_SHA` unset, it prints `reviews: ok, Fable review ready for d4df1eb` and exits 0.
+- On `d4df1eb`, `test` and `licenses` passed on both the push run and the pull request run.
+
+## Important
+
+None.
+
+## Nit
+
+Nothing new.
+
+## Pre-existing
+
+None.
