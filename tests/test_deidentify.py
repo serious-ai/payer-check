@@ -196,6 +196,77 @@ def test_review_cases():
     assert 'could be birth dates' in f['review-deid-record.txt']
 
 
+FIRST = ['Zorvia', 'Ambrel', 'Quenna', 'Tobrin', 'Ilsevy', 'Marrek']
+LAST = ['Quellwright', 'Tavisholt', 'Brennavar', 'Oskendale', 'Pirrowyn', 'Vashmere']
+FREE_TEXT_HEADERS = ['Visit Reason', 'Description', 'Remarks', 'Plan', 'Provider Comments', 'Notes']
+PAYER_VALUES = {'Payer': 'SAMPLE PLAN A', 'Insurance Plan': 'SAMPLE PPO', 'Plan Name': 'SAMPLE GOLD',
+                'Payer Plan': 'SAMPLE PLAN A PPO'}
+
+
+def name_leak_file():
+    """Made-up rows where each patient's name is also typed into every free-text column, and a second made-up
+    person is named in Notes. Short, repeated cells, so only the header rules decide. Sample data."""
+    head = ['Enc#', 'Patient Name', 'CPT', 'Paid Amt'] + list(PAYER_VALUES) + FREE_TEXT_HEADERS
+    lines = [','.join(head)]
+    for n in range(12):
+        first, last = FIRST[n % 6], LAST[n % 6]
+        who = '%s %s' % (first, last)
+        lines.append(','.join([str(7300 + n), '"%s, %s"' % (last.upper(), first.upper()), '99213', '80.00']
+                              + list(PAYER_VALUES.values())
+                              + ['f/u for %s' % who, '%s visit' % who, 'called %s' % first.lower(), '%s to return' % who,
+                                 'saw %s' % who, 'Spoke with Bartholomew Finchwick about %s' % last]))
+    return 'leak.csv', ('\n'.join(lines) + '\n').encode()
+
+
+NAME_WORDS = re.compile('|'.join(FIRST + LAST + ['Bartholomew', 'Finchwick']), re.I)
+
+
+@pytest.mark.parametrize('header', FREE_TEXT_HEADERS)
+def test_free_text_columns_drop_a_patient_name(header):
+    name, data = name_leak_file()
+    f = di.run(name, data, None, 4)
+    assert header not in table(f['leak-deidentified.csv'])[0]
+    assert ('- %s: dropped (free text, which can hold names).' % header) in f['leak-deid-record.txt']
+    assert not NAME_WORDS.search(f['leak-deidentified.csv']), 'a patient name survived'
+    assert not NAME_WORDS.search(f['leak-deid-record.txt'])
+
+
+@pytest.mark.parametrize('header', list(PAYER_VALUES))
+def test_payer_columns_stay_for_the_payer_check(header):
+    name, data = name_leak_file()
+    out = table(di.run(name, data, None, 4)['leak-deidentified.csv'])
+    assert header in out[0]
+    assert {r[out[0].index(header)] for r in out[1:]} == {PAYER_VALUES[header]}
+
+
+@pytest.mark.parametrize('header,action', [
+    ('Visit Reason', 'drop'), ('Reason', 'drop'), ('Description', 'drop'), ('Sv It Desc', 'drop'), ('Remarks', 'drop'),
+    ('Remark', 'drop'), ('Denial Reason', 'drop'), ('Plan', 'drop'), ('Treatment Plan', 'drop'), ('Care Plan', 'drop'),
+    ('Plan Notes', 'drop'), ('Provider Comments', 'drop'), ('Provider Notes', 'drop'), ('Insurance Notes', 'drop'),
+    ('Payer Comments', 'drop'), ('Notes', 'drop'), ('Memo', 'drop'), ('Message', 'drop'), ('Narrative', 'drop'),
+    ('Chief Complaint', 'drop'), ('Patient Provider Name', 'drop'), ('Patient Payer Name', 'drop'),
+    ('Payer', 'keep'), ('Insurance Plan', 'keep'), ('Plan Name', 'keep'), ('Payer Plan', 'keep'), ('Plan Type', 'keep'),
+    ('Health Plan', 'keep'), ('Plan ID', 'code'), ('Payer Name', 'keep'), ('Provider Name', 'keep'),
+    ('Rendering Provider', 'keep'), ('Enc Referring', 'keep'), ('CPT', 'keep'), ('Claim Status', 'keep'),
+    ('Reason Code', 'keep'), ('Remark Codes', 'keep'), ('Denial Code', 'keep')])
+def test_free_text_and_name_rules_come_before_provider_and_payer(header, action):
+    assert di.classify(header)[0] == action
+
+
+def test_a_free_text_column_kept_by_hand_loses_names():
+    name, data = name_leak_file()
+    f = di.run(name, data, {h: 'keep' for h in FREE_TEXT_HEADERS}, 4)
+    text, rec = f['leak-deidentified.csv'], f['leak-deid-record.txt']
+    out = table(text)
+    assert all(h in out[0] for h in FREE_TEXT_HEADERS)
+    assert not NAME_WORDS.search(text), 'a name survived in a column kept by hand'
+    assert not NAME_WORDS.search(rec)
+    assert {r[out[0].index('Notes')] for r in out[1:]} == {'Spoke with [name] about [name]'}
+    assert {r[out[0].index('Visit Reason')] for r in out[1:]} == {'f/u for [name] [name]'}
+    assert re.search(r'Inside kept columns, replaced: [0-9,]+ names\.', rec)
+    assert {r[out[0].index('Payer')] for r in out[1:]} == {'SAMPLE PLAN A'}, 'payer columns are not scanned for names'
+
+
 def test_no_header_row_stops():
     with pytest.raises(ValueError, match='column headers'):
         di.run('x.csv', b'1,2,3\n4,5,6\n', None, 1)
@@ -311,7 +382,7 @@ def test_source_has_no_network_code():
     assert "connect-src 'none'" in src and "default-src 'none'" in src
 
 
-@pytest.mark.parametrize('case', ['csv', 'xlsx', 'edge', 'edge-override', 'review', 'nextgen'])
+@pytest.mark.parametrize('case', ['csv', 'xlsx', 'edge', 'edge-override', 'review', 'nextgen', 'leak', 'leak-keep'])
 def test_page_matches_script(browser, case):
     if case == 'csv':
         name, data, ov = SAMPLE_CSV.name, SAMPLE_CSV.read_bytes(), {}
@@ -321,6 +392,8 @@ def test_page_matches_script(browser, case):
         (name, data), ov = review_file(), {'Weird': 'year'}
     elif case == 'nextgen':
         (name, data), ov = nextgen_file(), {'Tran Dt': 'year'}
+    elif case.startswith('leak'):
+        (name, data), ov = name_leak_file(), ({h: 'keep' for h in FREE_TEXT_HEADERS} if case == 'leak-keep' else {})
     else:
         (name, data), ov = edge_file(), ({'Item Detail': 'keep', 'Payer': 'code'} if case == 'edge-override' else {})
     py = di.run(name, data, ov, 42)
@@ -333,6 +406,8 @@ def test_page_matches_script(browser, case):
     assert list(js) == list(py)
     for k in py:
         assert js[k] == py[k], f'{case}: {k} differs between the page and the script'
+    if case.startswith('leak'):
+        assert not NAME_WORDS.search(''.join(js.values())), f'{case}: a patient name survived on the page'
 
 
 def test_page_reports_a_damaged_excel_file(browser, tmp_path):
