@@ -26,7 +26,7 @@ def copy_of(path, overrides=None, broken=False, monkeypatch=None):
     inline scrub, so the raw values really do land in the copy. The leak check must catch that on its own."""
     data = path.read_bytes()
     if broken:
-        monkeypatch.setattr(di, 'scrub', lambda cell, counts, amounts=False: cell[0])
+        monkeypatch.setattr(di, 'scrub', lambda cell, *args, **kwargs: cell[0])
     files = di.run(path.name, data, overrides, 7)
     return data, next(v for k, v in files.items() if k.endswith('-deidentified.csv'))
 
@@ -62,7 +62,7 @@ def test_a_raw_value_pasted_into_a_kept_column_is_caught():
     data, deid = copy_of(SAMPLE)
     rows = list(csv.reader(io.StringIO(deid, newline='')))
     raw_enc = re.search(r'^([0-9]{7}),', SAMPLE.read_text(), re.M).group(1)
-    rows[5][rows[0].index('Sv It Desc')] += ' ' + raw_enc
+    rows[5][rows[0].index('Payer Name')] += ' ' + raw_enc
     buf = io.StringIO()
     csv.writer(buf, lineterminator='\r\n').writerows(rows)
     ok, lines = dw.leak_check(SAMPLE.name, data, buf.getvalue())
@@ -130,7 +130,7 @@ def test_a_passing_file_releases_only_the_copy(box):
 def test_a_failing_file_releases_nothing(box, monkeypatch):
     box['gate'].write_text('Readiness Notice sent 2026-11-30\n')
     real = di.run
-    monkeypatch.setattr(dw.di, 'scrub', lambda cell, counts, amounts=False: cell[0])
+    monkeypatch.setattr(dw.di, 'scrub', lambda cell, *args, **kwargs: cell[0])
     monkeypatch.setattr(dw.di, 'run', lambda n, d, o=None, s=None: real(n, d, {'Enc#': 'keep'}, s))
     f = drop(box)
     (res,) = dw.run_once(box, seed=3)

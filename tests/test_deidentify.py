@@ -36,7 +36,7 @@ def test_headers_from_a_real_payment_export_are_read_right():
     got = {h: di.classify(h)[0] for h in ['Enc#', 'Payer Name', 'DOS', 'CPT', 'Billed Amt', 'Aprv Amt', 'Alwd Amt', 'Tran Dt',
                                           'Pay Amt', 'Source', 'Sv It Desc', 'Unit Price', 'Fin Class', 'Enc Referring']}
     assert got == {'Enc#': 'code', 'Payer Name': 'keep', 'DOS': 'year', 'CPT': 'keep', 'Billed Amt': 'keep', 'Aprv Amt': 'keep',
-                   'Alwd Amt': 'keep', 'Tran Dt': 'year', 'Pay Amt': 'keep', 'Source': 'keep', 'Sv It Desc': 'keep',
+                   'Alwd Amt': 'keep', 'Tran Dt': 'year', 'Pay Amt': 'keep', 'Source': 'keep', 'Sv It Desc': 'drop',
                    'Unit Price': 'keep', 'Fin Class': 'keep', 'Enc Referring': 'keep'}
 
 
@@ -60,7 +60,7 @@ def test_sample_meets_safe_harbor():
     text = f['sample-cpt-payment-report-deidentified.csv']
     original = SAMPLE_CSV.read_text()
     assert len(rows) == 63
-    for gone in ('Patient Name', 'Notes', 'Pt Phone'):
+    for gone in ('Patient Name', 'Notes', 'Pt Phone', 'Remark', 'Sv It Desc'):
         assert gone not in head
     assert 'SAMPLE PATIENT' not in text and 'SMP' not in text and '(805)' not in text and '805-555' not in text
     encs = set(re.findall(r'\b441[0-9]{4}\b', original))
@@ -70,7 +70,8 @@ def test_sample_meets_safe_harbor():
     assert 'Tran Dt' not in head, 'a payment year beside days-to-pay could narrow down the service date'
     ages = {r[head.index('Age')] for r in rows}
     assert '90+' in ages and '92' not in ages
-    assert {r[head.index('Remark')] for r in rows} >= {'Resubmitted [date], called [phone]', 'Paid as billed'}
+    kept = table(outputs(SAMPLE_CSV, overrides={'Remark': 'keep'})['sample-cpt-payment-report-deidentified.csv'])
+    assert {r[kept[0].index('Remark')] for r in kept[1:]} >= {'Resubmitted [date], called [phone]', 'Paid as billed'}
     assert all(re.fullmatch(r'V[0-9]{4}', r[0]) for r in rows) and all(re.fullmatch(r'K[0-9]{4}', r[head.index('Member ID')]) for r in rows)
     assert rows == sorted(rows, key=lambda r: r[0]), 'rows are grouped by the random code, not in their original order'
 
@@ -112,7 +113,8 @@ def test_nextgen_report_as_is():
     out = table(f[stem + '-deidentified.csv'])
     head, rows = out[0], out[1:]
     assert head == ['Enc#', 'Payer Name', 'DOS', 'CPT', 'Billed Amt', 'Aprv Amt', 'Alwd Amt', 'Pay Amt', 'Source',
-                    'Sv It Desc', 'Unit Price', 'Fin Class', 'Enc Referring', 'Days from DOS to Tran Dt']
+                    'Unit Price', 'Fin Class', 'Enc Referring', 'Days from DOS to Tran Dt']
+    assert '- Sv It Desc: dropped (free text, which can hold names).' in f[stem + '-deid-record.txt']
     text = f[stem + '-deidentified.csv']
     assert not re.search(r'55[0-9]{5}', text) and not re.search(r'[0-9]{1,2}/[0-9]{1,2}/[0-9]{2,4}', text)
     assert 'SAMPLE USER' not in text
@@ -183,10 +185,12 @@ def review_file():
 
 def test_review_cases():
     name, data = review_file()
-    f = di.run(name, data, None, 3)
+    assert table(di.run(name, data, None, 3)['review-deidentified.csv'])[0] == ['Enc#', 'Payer', 'Amount'], \
+        'the bucket columns aren\'t recognized and Remark is free text, so they drop by default'
+    f = di.run(name, data, {'Remark': 'keep'}, 3)
     out = table(f['review-deidentified.csv'])
     head, rows = out[0], out[1:]
-    assert head == ['Enc#', 'Payer', 'Remark', 'Amount'], 'the bucket columns aren\'t recognized, so they drop by default'
+    assert head == ['Enc#', 'Payer', 'Remark', 'Amount']
     text = f['review-deidentified.csv']
     assert not re.search(r'4410[0-9]{2}', text) and '123456789' not in text and '20260304' not in text and '1931' not in text
     remarks = {r[2] for r in rows}
@@ -194,6 +198,155 @@ def test_review_cases():
                        'Decreased 5 units', 'Paid as billed'}
     assert {r[3] for r in rows} == {'1234567'}, 'whole numbers in an amount column pass through'
     assert 'could be birth dates' in f['review-deid-record.txt']
+
+
+FIRST = ['Zorvia', 'Ambrel', 'Quenna', 'Tobrin', 'Ilsevy', 'Marrek']
+LAST = ['Quellwright', 'Tavisholt', 'Brennavar', 'Oskendale', 'Pirrowyn', 'Vashmere']
+FREE_TEXT_HEADERS = ['Visit Reason', 'Description', 'Remarks', 'Plan', 'Provider Comments', 'Notes']
+PAYER_VALUES = {'Payer': 'SAMPLE PLAN A', 'Insurance Plan': 'SAMPLE PPO', 'Plan Name': 'SAMPLE GOLD',
+                'Payer Plan': 'SAMPLE PLAN A PPO'}
+
+
+def name_leak_file():
+    """Made-up rows where each patient's name is also typed into every free-text column, and a second made-up
+    person is named in Notes. Short, repeated cells, so only the header rules decide. Sample data."""
+    head = ['Enc#', 'Patient Name', 'CPT', 'Paid Amt'] + list(PAYER_VALUES) + FREE_TEXT_HEADERS
+    lines = [','.join(head)]
+    for n in range(12):
+        first, last = FIRST[n % 6], LAST[n % 6]
+        who = '%s %s' % (first, last)
+        lines.append(','.join([str(7300 + n), '"%s, %s"' % (last.upper(), first.upper()), '99213', '80.00']
+                              + list(PAYER_VALUES.values())
+                              + ['f/u for %s' % who, '%s visit' % who, 'called %s re constructor' % first.lower(), '%s to return' % who,
+                                 'saw %s' % who, 'Spoke with Bartholomew Finchwick about %s' % last]))
+    return 'leak.csv', ('\n'.join(lines) + '\n').encode()
+
+
+NAME_WORDS = re.compile('|'.join(FIRST + LAST + ['Bartholomew', 'Finchwick']), re.I)
+
+
+@pytest.mark.parametrize('header', FREE_TEXT_HEADERS)
+def test_free_text_columns_drop_a_patient_name(header):
+    name, data = name_leak_file()
+    f = di.run(name, data, None, 4)
+    assert header not in table(f['leak-deidentified.csv'])[0]
+    assert ('- %s: dropped (free text, which can hold names).' % header) in f['leak-deid-record.txt']
+    assert not NAME_WORDS.search(f['leak-deidentified.csv']), 'a patient name survived'
+    assert not NAME_WORDS.search(f['leak-deid-record.txt'])
+
+
+@pytest.mark.parametrize('header', list(PAYER_VALUES))
+def test_payer_columns_stay_for_the_payer_check(header):
+    name, data = name_leak_file()
+    out = table(di.run(name, data, None, 4)['leak-deidentified.csv'])
+    assert header in out[0]
+    assert {r[out[0].index(header)] for r in out[1:]} == {PAYER_VALUES[header]}
+
+
+@pytest.mark.parametrize('header,action', [
+    ('Visit Reason', 'drop'), ('Reason', 'drop'), ('Description', 'drop'), ('Sv It Desc', 'drop'), ('Remarks', 'drop'),
+    ('Remark', 'drop'), ('Denial Reason', 'drop'), ('Plan', 'drop'), ('Treatment Plan', 'drop'), ('Care Plan', 'drop'),
+    ('Plan Notes', 'drop'), ('Provider Comments', 'drop'), ('Provider Notes', 'drop'), ('Insurance Notes', 'drop'),
+    ('Payer Comments', 'drop'), ('Notes', 'drop'), ('Memo', 'drop'), ('Message', 'drop'), ('Narrative', 'drop'),
+    ('Chief Complaint', 'drop'), ('Patient Provider Name', 'drop'), ('Patient Payer Name', 'drop'),
+    ('Payer', 'keep'), ('Insurance Plan', 'keep'), ('Plan Name', 'keep'), ('Payer Plan', 'keep'), ('Plan Type', 'keep'),
+    ('Health Plan', 'keep'), ('Plan ID', 'code'), ('Payer Name', 'keep'), ('Provider Name', 'keep'),
+    ('Rendering Provider', 'keep'), ('Enc Referring', 'keep'), ('CPT', 'keep'), ('Claim Status', 'keep'),
+    ('Reason Code', 'keep'), ('Remark Codes', 'keep'), ('Denial Code', 'keep'), ('Reason Code 1', 'keep'),
+    ('Primary Plan', 'keep'), ('Secondary Plan', 'keep'), ('Note Code', 'drop'), ('Comment Code', 'drop'),
+    ('Claim Detail ID', 'code'), ('Provider Cmnt', 'drop'), ('Proc Descrip', 'drop'), ('Denial Rsn', 'drop'),
+    ('Service Summary', 'drop'), ('Provider Summary', 'drop'), ('Primary Care Plan', 'drop'), ('Reason Cd', 'drop'), ('Care Plan Name', 'drop'),
+    ('Primary Treatment Plan', 'drop')])
+def test_free_text_and_name_rules_come_before_provider_and_payer(header, action):
+    assert di.classify(header)[0] == action
+
+
+def test_a_free_text_column_kept_by_hand_loses_names():
+    name, data = name_leak_file()
+    f = di.run(name, data, {h: 'keep' for h in FREE_TEXT_HEADERS}, 4)
+    text, rec = f['leak-deidentified.csv'], f['leak-deid-record.txt']
+    out = table(text)
+    assert all(h in out[0] for h in FREE_TEXT_HEADERS)
+    assert not NAME_WORDS.search(text), 'a name survived in a column kept by hand'
+    assert not NAME_WORDS.search(rec)
+    assert {r[out[0].index('Notes')] for r in out[1:]} == {'Spoke with [name] about [name]'}
+    assert {r[out[0].index('Visit Reason')] for r in out[1:]} == {'f/u for [name] [name]'}
+    assert re.search(r'Inside kept columns, replaced: [0-9,]+ names\.', rec)
+    assert {r[out[0].index('Payer')] for r in out[1:]} == {'SAMPLE PLAN A'}, 'payer columns are not scanned for names'
+
+
+ACCENT_KEEP = {'Payer Desc': 'keep', 'Plan': 'keep', 'Notes': 'keep'}
+
+
+def accent_file():
+    """Made-up rows with accented patient names, a second made-up person named with an initial, title-case payer
+    names under headers that drop by default, person columns that aren't names, and a header that is a built-in
+    JavaScript key. Sample data."""
+    lines = ['Enc#,Patient Name,Patient Type,Employer,Payer Desc,Plan,Notes,constructor']
+    for n in range(6):
+        last, first = [('Núñez', 'José'), ('Brénnavar', 'Zoë')][n % 2]
+        lines.append('%d,"%s, %s",New,Sample Office Supply,Sample Health Gold,Sample Plan Part B,'
+                     '"f/u for %s %s, new patient, office visit, spoke with Tobrin Q. Oskendale and T. Oskendale",x'
+                     % (8100 + n, last, first, first, last))
+    return 'accent.csv', ('\n'.join(lines) + '\n').encode('utf-8')
+
+
+ACCENT_WORDS = re.compile('Núñez|José|Brénnavar|Zoë|Núñ|Brénn|Tobrin|Oskendale')
+
+
+def test_names_with_accents_and_initials_go_and_payer_names_stay():
+    name, data = accent_file()
+    f = di.run(name, data, ACCENT_KEEP, 6)
+    text, rec = f['accent-deidentified.csv'], f['accent-deid-record.txt']
+    out = table(text)
+    col = lambda h: {r[out[0].index(h)] for r in out[1:]}
+    assert not ACCENT_WORDS.search(text) and not ACCENT_WORDS.search(rec)
+    assert col('Notes') == {'f/u for [name] [name], new patient, office visit, spoke with [name] and [name]'}
+    assert col('Payer Desc') == {'Sample Health Gold'} and col('Plan') == {'Sample Plan Part B'}
+    checked = '- %s: kept. Set by hand. It would drop by default, so it was checked for names. This row\'s patient ' \
+              'name became [name] where its letters are A to Z or accented Latin letters up to U+024F. '
+    assert checked % 'Payer Desc' + 'It names a payer or code, so its other capitalized words stay.' in rec
+    assert checked % 'Notes' + 'So did any capitalized full name. Other names can remain.' in rec
+    assert 'Inside kept columns, replaced: 24 names.' in rec
+    assert 'constructor' not in out[0]
+
+
+NONAME_KEEP = {'Notes': 'keep', 'Service': 'keep'}
+
+
+def noname_file():
+    """Made-up rows: no patient name column, a code-named column the content rule drops, and capitalized names with
+    a capital inside or a first letter past the Latin-1 range. Sample data."""
+    lines = ['Enc#,Payer Name,Notes,Service']
+    for n in range(24):
+        lines.append('%d,SAMPLE PLAN A,"saw Sarah McQuellan, then Jana Šimkovar and Ian MacTavish",'
+                     '"sample service line %d, written up by Tobrin Oskendale for review"' % (9100 + n, n))
+    return 'noname.csv', ('\n'.join(lines) + '\n').encode('utf-8')
+
+
+def test_kept_text_without_a_name_column_says_so_and_catches_more_name_shapes():
+    name, data = noname_file()
+    f = di.run(name, data, NONAME_KEEP, 2)
+    text, rec = f['noname-deidentified.csv'], f['noname-deid-record.txt']
+    assert not re.search('McQuellan|Šimkovar|MacTavish|Oskendale', text)
+    assert '- Notes: kept. Set by hand. It would drop by default, so it was checked for names. No patient name column ' \
+           'was found to check it against. Any capitalized full name in it became [name]. Other names can remain.' in rec
+    assert 'patient name became' not in rec
+
+    sexed = 'Enc#,Patient Sex,Last Activity,Payer Name,Notes,Sv It Desc\n' + ''.join(
+        '%d,F,called,SAMPLE PLAN A,zorvia called back,Office Visit Established\n' % (9300 + n) for n in range(3))
+    g = di.run('sexed.csv', sexed.encode(), {'Notes': 'keep', 'Sv It Desc': 'keep'}, 2)
+    assert 'zorvia called back' in g['sexed-deidentified.csv'], 'no name column, so the lowercase name is not caught'
+    assert 'Office Visit Established' in g['sexed-deidentified.csv']
+    grec = g['sexed-deid-record.txt']
+    assert 'No patient name column was found to check it against.' in grec and 'patient name became' not in grec
+    assert '- Sv It Desc: kept. Set by hand. It would drop by default. No name check ran:' in grec
+    assert '- Service: kept. Set by hand.' in rec, 'the content rule dropped it, so capitalized names are still checked'
+
+    family = 'Enc#,Responsible Party,Notes\n' + ''.join('%d,"Vashmere, Marrek",aunt marrek vashmere called\n' % (9200 + n)
+                                                     for n in range(3))
+    out = di.run('family.csv', family.encode(), {'Notes': 'keep'}, 2)['family-deidentified.csv']
+    assert 'marrek' not in out and 'vashmere' not in out
 
 
 def test_no_header_row_stops():
@@ -247,8 +400,8 @@ def outside(log, url):
 def use_page(page, folder, report=SAMPLE_XLSX):
     page.set_input_files('#report-file', str(report))
     page.wait_for_selector('#columns-wrap:not([hidden])', timeout=30000)
-    page.select_option('select[data-col="Remark"]', 'drop')
-    page.locator('#record-text', has_text='- Remark: dropped. Set by hand.').wait_for(state='attached', timeout=30000)
+    page.select_option('select[data-col="Source"]', 'drop')
+    page.locator('#record-text', has_text='- Source: dropped. Set by hand.').wait_for(state='attached', timeout=30000)
     saved = {}
     for kind in ('deidentified', 'record', 'key'):
         with page.expect_download() as d:
@@ -270,8 +423,8 @@ def test_page_makes_no_network_requests(browser, tmp_path):
           f'{log.count(url)}). Files saved: {len(saved)}. Network requests: {len(bad)}. Windows or tabs: {windows}')
     assert windows == 1 and bad == [], bad
     copy = table(saved['sample-cpt-payment-report-deidentified.csv'])
-    assert 'Remark' not in copy[0] and 'Patient Name' not in copy[0] and len(copy) == 64
-    assert '- Remark: dropped. Set by hand.' in saved['sample-cpt-payment-report-deid-record.txt']
+    assert 'Source' not in copy[0] and 'Patient Name' not in copy[0] and len(copy) == 64
+    assert '- Source: dropped. Set by hand.' in saved['sample-cpt-payment-report-deid-record.txt']
 
 
 def test_recorder_catches_a_late_request(browser, tmp_path):
@@ -311,16 +464,22 @@ def test_source_has_no_network_code():
     assert "connect-src 'none'" in src and "default-src 'none'" in src
 
 
-@pytest.mark.parametrize('case', ['csv', 'xlsx', 'edge', 'edge-override', 'review', 'nextgen'])
+@pytest.mark.parametrize('case', ['csv', 'xlsx', 'edge', 'edge-override', 'review', 'nextgen', 'leak', 'leak-keep', 'accent', 'noname'])
 def test_page_matches_script(browser, case):
     if case == 'csv':
         name, data, ov = SAMPLE_CSV.name, SAMPLE_CSV.read_bytes(), {}
     elif case == 'xlsx':
         name, data, ov = SAMPLE_XLSX.name, SAMPLE_XLSX.read_bytes(), {}
     elif case == 'review':
-        (name, data), ov = review_file(), {'Weird': 'year'}
+        (name, data), ov = review_file(), {'Weird': 'year', 'Remark': 'keep'}
     elif case == 'nextgen':
         (name, data), ov = nextgen_file(), {'Tran Dt': 'year'}
+    elif case == 'noname':
+        (name, data), ov = noname_file(), NONAME_KEEP
+    elif case == 'accent':
+        (name, data), ov = accent_file(), ACCENT_KEEP
+    elif case.startswith('leak'):
+        (name, data), ov = name_leak_file(), ({h: 'keep' for h in FREE_TEXT_HEADERS} if case == 'leak-keep' else {})
     else:
         (name, data), ov = edge_file(), ({'Item Detail': 'keep', 'Payer': 'code'} if case == 'edge-override' else {})
     py = di.run(name, data, ov, 42)
@@ -333,6 +492,10 @@ def test_page_matches_script(browser, case):
     assert list(js) == list(py)
     for k in py:
         assert js[k] == py[k], f'{case}: {k} differs between the page and the script'
+    if case.startswith('leak'):
+        assert not NAME_WORDS.search(''.join(js.values())), f'{case}: a patient name survived on the page'
+    if case == 'accent':
+        assert not ACCENT_WORDS.search(''.join(js.values())), 'an accented name survived on the page'
 
 
 def test_page_reports_a_damaged_excel_file(browser, tmp_path):
