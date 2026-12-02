@@ -12,9 +12,28 @@ name: review
 # failure email goes out. A review that says changes needed, or any other problem, posts
 # failure and fails the job. Only a clean run posts success.
 #
-# What this can't stop: a workflow on any pushed branch, a pull request's own included, can post
-# a `review` status or run a job named `review`, since all of them come from GitHub Actions like
-# this job. The reviewer reads every change under .github/ first for that reason.
+# A public repo needs one setting first. Since December 2, 2026 GitHub blocks pull_request_target
+# in public repos unless an Actions policy allows it, and the run then fails at startup with no
+# status. Allow it for this file only, from a checkout of the repo:
+#   echo '{"name":"Allow pull_request_target for review.yml","enforcement":"active","conditions":{"workflow_path":{"include":[".github/workflows/review.yml"],"exclude":[]}},"rules":[{"type":"restrict_action_events","parameters":{"allowed_events":["pull_request_target"]}}]}' | gh api -X POST 'repos/{owner}/{repo}/actions/policies' --input -
+# That exemption rests on this job never running anything from the pull request's checkout.
+#
+# Who posts it. Without the repo variable REVIEW_APP_CLIENT_ID (a fresh copy of the starter),
+# GitHub Actions posts it, and then a workflow on any pushed branch, a pull request's own
+# included, can post `review` or run a job named `review` too. A GitHub App closes that. In order:
+#   1. Settings, Environments, `review-gate`: set Deployment branches to Selected branches with
+#      the one rule `main`, so only main's workflows can read its secrets. GitHub creates the
+#      environment unrestricted on the first run that names it, so do this before step 3. A key
+#      stored while the environment was unrestricted may have been copied: generate a new one
+#      in the App's settings, store that, and delete the old one.
+#   2. Create a private GitHub App with no webhook and Commit statuses write as its only
+#      permission, and install it on this repo.
+#   3. Store its private key as REVIEW_APP_KEY in the `review-gate` environment, never as a repo
+#      secret, and set the repo variable REVIEW_APP_CLIENT_ID to its client ID.
+#   4. In main's branch protection, set `review`'s source to that App, so a status GitHub Actions
+#      posts no longer counts.
+# The job refuses to use the key unless the environment admits only the default branch.
+# The reviewer reads every change under .github/ first either way.
 
 on:
   pull_request_target:
@@ -27,17 +46,19 @@ jobs:
       github.event.pull_request.base.ref == github.event.repository.default_branch &&
       (github.event.action != 'edited' || github.event.changes.base)
     runs-on: ubuntu-latest
+    environment: review-gate
     permissions:
+      actions: read
       contents: read
       statuses: write
     steps:
       - name: Main's copy of the gate
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           path: gate
           persist-credentials: false
       - name: The pull request's files and history, read only
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           path: pr
           ref: ${{ github.event.pull_request.head.sha }}
@@ -67,9 +88,29 @@ jobs:
           fi
           echo "state=$state" >> "$GITHUB_OUTPUT"
           printf 'desc=%s\n' "$(printf '%s' "$desc" | tr -d '\r\n')" >> "$GITHUB_OUTPUT"
-      - name: Post the review status
+      - name: The key's environment admits only the default branch
+        if: vars.REVIEW_APP_CLIENT_ID != ''
         env:
           GH_TOKEN: ${{ github.token }}
+          MAIN: ${{ github.event.repository.default_branch }}
+        run: |
+          custom=$(gh api "repos/$GITHUB_REPOSITORY/environments/review-gate" -q '.deployment_branch_policy.custom_branch_policies')
+          rules=$(gh api "repos/$GITHUB_REPOSITORY/environments/review-gate/deployment-branch-policies" -q '[.branch_policies[]|.type+":"+.name]|join(",")')
+          if [ "$custom" != true ] || [ "$rules" != "branch:$MAIN" ]; then
+            echo "review-gate must allow only the branch $MAIN before it holds the App key (found custom=$custom, rules=$rules). Posting nothing. Restrict it, then generate a new App key, since the stored one was open to every branch."
+            exit 1
+          fi
+      - name: The review App's token, when the repo has one
+        id: app
+        if: vars.REVIEW_APP_CLIENT_ID != ''
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.REVIEW_APP_CLIENT_ID }}
+          private-key: ${{ secrets.REVIEW_APP_KEY }}
+          permission-statuses: write
+      - name: Post the review status
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
           SHA: ${{ github.event.pull_request.head.sha }}
           STATE: ${{ steps.gate.outputs.state }}
           DESC: ${{ steps.gate.outputs.desc }}

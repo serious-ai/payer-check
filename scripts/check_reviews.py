@@ -8,16 +8,19 @@ in two shapes, each on only when its folder exists:
   whose first line is "Verdict: ready".
 - Pull requests (`reviews/` exists): the branch needs reviews/<branch>.md whose first line is
   "Verdict: ready" and which names the commit it reviewed on a "Reviewed: <40-character sha>"
-  line. Only review files (reviews/, out/reviews/) may change after that commit, so a review
-  can't go stale. In GitHub the branch check runs on every pull request into main from a branch
-  in this repo, whatever the branch is called (set PR_HEAD_SHA to the pull request's head
-  commit). A pull request that drops reviews/ while main has it fails. Run locally, it checks
-  the current branch, and skips main, master and a detached HEAD.
+  line. Only review files (this branch's reviews/<branch>.md and out/reviews/) may change after
+  that commit, so a review can't go stale. In GitHub the branch check runs on every pull
+  request into main from a branch in this repo, whatever the branch is called (set PR_HEAD_SHA
+  to the pull request's head commit). A pull request that drops reviews/ while main has it
+  fails, and one from a branch cut before main had reviews/ waits until its review is
+  committed. Run locally, it checks the current branch, and skips main, master and a detached
+  HEAD.
 
 In GitHub, .github/workflows/review.yml runs main's copy of this script against the pull
 request's files (REVIEW_ROOT), so a pull request that edits this script, the workflow or
-anything else in scripts/ is still judged by main's version. A workflow on any pushed branch
-can still post the `review` status itself, so a reviewer reads any change under .github/ first.
+anything else in scripts/ is still judged by main's version. Unless branch protection requires
+`review` from the repo's review App (see review.yml), a workflow on any pushed branch can still
+post the `review` status itself, so a reviewer reads any change under .github/ first.
 
 On success it prints one line starting "reviews: ok, " that says what was read. The workflow
 posts that line as the `review` status.
@@ -36,9 +39,11 @@ problems = []
 read = []
 
 
-def git(*args):
+def git(*args, strip=True):
     r = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True)
-    return r.stdout.strip() if r.returncode == 0 else None
+    if r.returncode != 0:
+        return None
+    return r.stdout.strip() if strip else r.stdout
 
 
 def first_lines(path):
@@ -68,7 +73,14 @@ if root != gate:
 else:
     base_has_reviews = bool(base) and git("cat-file", "-e", f"refs/remotes/origin/{base}:reviews") is not None
 if pull_request and not (root / "reviews").is_dir() and base_has_reviews:
-    problems.append(f"reviews/ is gone on this pull request, but {base} has it. Restore the folder, since it turns the review check on.")
+    # A branch cut before main had reviews/ never deleted it: it waits for its review. Only main's copy can tell, since it knows which commit main is at.
+    main_sha = git("-C", str(gate), "rev-parse", "HEAD") if root != gate else None
+    fork_point = git("merge-base", "HEAD", main_sha) if main_sha else None
+    branch_name = os.environ.get("GITHUB_HEAD_REF", "")
+    if fork_point and branch_name and git("cat-file", "-e", f"{fork_point}:reviews") is None:
+        problems.append(f"reviews/{branch_name}.md: missing. This branch was cut before main had reviews/, so run the reviewer subagent on it (merging main first brings in reviews/README.md).")
+    else:
+        problems.append(f"reviews/ is gone on this pull request, but {base} has it. Restore the folder, since it turns the review check on.")
 
 if (root / "reviews").is_dir():
     if in_ci:
@@ -92,11 +104,13 @@ if (root / "reviews").is_dir():
             elif not re.fullmatch(r"[0-9a-f]{40}", reviewed) or git("cat-file", "-e", f"{reviewed}^{{commit}}") is None:
                 problems.append(f"reviews/{branch}.md: needs a 'Reviewed: <full 40-character sha>' line naming a commit on this branch.")
             else:
-                diff = git("diff", "--no-renames", "--name-only", reviewed, head)
+                diff = git("diff", "--no-renames", "--name-only", "-z", reviewed, head, strip=False)
                 if diff is None:
                     problems.append(f"reviews/{branch}.md: couldn't diff {reviewed[:7]} against {head}. Fetch full history and re-run.")
                     diff = ""
-                stale = [p for p in diff.splitlines() if p and not p.startswith(("reviews/", "out/reviews/"))]
+                # Only review files may change after the reviewed commit: this branch's review and
+                # out/reviews/. Anything else in reviews/, its README included, needs a new review.
+                stale = [p for p in diff.split("\0") if p and p != f"reviews/{branch}.md" and not p.startswith("out/reviews/")]
                 if stale:
                     problems.append(f"reviews/{branch}.md: reviewed {reviewed[:7]}, but {', '.join(stale[:5])} changed since. Re-run the reviewer.")
                 else:
