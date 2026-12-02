@@ -4,3 +4,4 @@ exclude:
   - CLAUDE.md
   - reviews
   - scripts
+  - out
