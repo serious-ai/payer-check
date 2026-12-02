@@ -255,7 +255,8 @@ def test_payer_columns_stay_for_the_payer_check(header):
     ('Reason Code', 'keep'), ('Remark Codes', 'keep'), ('Denial Code', 'keep'), ('Reason Code 1', 'keep'),
     ('Primary Plan', 'keep'), ('Secondary Plan', 'keep'), ('Note Code', 'drop'), ('Comment Code', 'drop'),
     ('Claim Detail ID', 'code'), ('Provider Cmnt', 'drop'), ('Proc Descrip', 'drop'), ('Denial Rsn', 'drop'),
-    ('Service Summary', 'drop'), ('Provider Summary', 'drop')])
+    ('Service Summary', 'drop'), ('Provider Summary', 'drop'), ('Primary Care Plan', 'drop'), ('Reason Cd', 'keep'),
+    ('Primary Treatment Plan', 'drop')])
 def test_free_text_and_name_rules_come_before_provider_and_payer(header, action):
     assert di.classify(header)[0] == action
 
@@ -302,12 +303,41 @@ def test_names_with_accents_and_initials_go_and_payer_names_stay():
     assert not ACCENT_WORDS.search(text) and not ACCENT_WORDS.search(rec)
     assert col('Notes') == {'f/u for [name] [name], new patient, office visit, spoke with [name] and [name]'}
     assert col('Payer Desc') == {'Sample Health Gold'} and col('Plan') == {'Sample Plan Part B'}
-    assert '- Payer Desc: kept. Set by hand. Since it would drop by default, this row\'s patient name in it became [name]. ' \
-           'It names a payer or code' in rec
-    assert '- Notes: kept. Set by hand. Since it would drop by default, this row\'s patient name and any capitalized ' \
-           'full name in it became [name].' in rec
+    checked = '- %s: kept. Set by hand. It would drop by default, so it was checked for names. This row\'s patient ' \
+              'name, where written in Latin letters, became [name]. '
+    assert checked % 'Payer Desc' + 'It names a payer or code, so its other capitalized words stay.' in rec
+    assert checked % 'Notes' + 'So did any capitalized full name. Other names can remain.' in rec
     assert 'Inside kept columns, replaced: 24 names.' in rec
     assert 'constructor' not in out[0]
+
+
+NONAME_KEEP = {'Notes': 'keep', 'Service': 'keep'}
+
+
+def noname_file():
+    """Made-up rows: no patient name column, a code-named column the content rule drops, and capitalized names with
+    a capital inside or a first letter past the Latin-1 range. Sample data."""
+    lines = ['Enc#,Payer Name,Notes,Service']
+    for n in range(24):
+        lines.append('%d,SAMPLE PLAN A,"saw Sarah McQuellan, then Jana Šimkovar and Ian MacTavish",'
+                     '"sample service line %d, written up by Tobrin Oskendale for review"' % (9100 + n, n))
+    return 'noname.csv', ('\n'.join(lines) + '\n').encode('utf-8')
+
+
+def test_kept_text_without_a_name_column_says_so_and_catches_more_name_shapes():
+    name, data = noname_file()
+    f = di.run(name, data, NONAME_KEEP, 2)
+    text, rec = f['noname-deidentified.csv'], f['noname-deid-record.txt']
+    assert not re.search('McQuellan|Šimkovar|MacTavish|Oskendale', text)
+    assert '- Notes: kept. Set by hand. It would drop by default, so it was checked for names. No patient name column ' \
+           'was found to check it against. Any capitalized full name in it became [name]. Other names can remain.' in rec
+    assert 'patient name, where' not in rec
+    assert '- Service: kept. Set by hand.' in rec, 'the content rule dropped it, so capitalized names are still checked'
+
+    family = 'Enc#,Responsible Party,Notes\n' + ''.join('%d,"Vashmere, Marrek",aunt marrek vashmere called\n' % (9200 + n)
+                                                     for n in range(3))
+    out = di.run('family.csv', family.encode(), {'Notes': 'keep'}, 2)['family-deidentified.csv']
+    assert 'marrek' not in out and 'vashmere' not in out
 
 
 def test_no_header_row_stops():
@@ -425,7 +455,7 @@ def test_source_has_no_network_code():
     assert "connect-src 'none'" in src and "default-src 'none'" in src
 
 
-@pytest.mark.parametrize('case', ['csv', 'xlsx', 'edge', 'edge-override', 'review', 'nextgen', 'leak', 'leak-keep', 'accent'])
+@pytest.mark.parametrize('case', ['csv', 'xlsx', 'edge', 'edge-override', 'review', 'nextgen', 'leak', 'leak-keep', 'accent', 'noname'])
 def test_page_matches_script(browser, case):
     if case == 'csv':
         name, data, ov = SAMPLE_CSV.name, SAMPLE_CSV.read_bytes(), {}
@@ -435,6 +465,8 @@ def test_page_matches_script(browser, case):
         (name, data), ov = review_file(), {'Weird': 'year', 'Remark': 'keep'}
     elif case == 'nextgen':
         (name, data), ov = nextgen_file(), {'Tran Dt': 'year'}
+    elif case == 'noname':
+        (name, data), ov = noname_file(), NONAME_KEEP
     elif case == 'accent':
         (name, data), ov = accent_file(), ACCENT_KEEP
     elif case.startswith('leak'):

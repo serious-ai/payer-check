@@ -23,11 +23,13 @@ Each column is handled by its header, then checked by its contents:
   - Amounts, codes, payer and provider names are kept. Any dates, phone numbers, emails or long numbers typed
     inside them are replaced.
   - Columns it doesn't recognize are dropped too, and the record names every dropped column. Use --keep to keep
-    one. A column kept by hand over a default drop is also checked for names. Each word of that row's patient name
-    columns becomes [name], in Latin letters with or without accents. So does a capitalized full name (Jane Doe,
-    Doe, Jane, Jane Q. Doe, J. Doe, Dr. Doe), except in a column named for a payer or a code and its description,
-    such as Payer Desc or CPT Description. The record counts them. Any other name, such as a single name, one in
-    lowercase or capitals, or one in another alphabet, can still get through unless it is the row's patient's.
+    one. A column kept by hand over a default drop is also checked for names. When the file has a patient name
+    column (or a guarantor, relative or other person's name), each word of it becomes [name] in that row's kept
+    text. Only letters A to Z and the accented Latin letters up to U+024F are read, so a letter outside them (the
+    tone marks of Vietnamese, say, or Cyrillic) splits or skips a word. A capitalized full name (Jane Doe, Doe, Jane,
+    Jane Q. Doe, J. Doe, Dr. Doe, Sarah McDoe) becomes [name] too, except in a column whose header names a payer or a
+    code and its description, such as Payer Desc or CPT Description. The record says which checks ran and counts
+    what was replaced. Any other name, such as a single name or one in lowercase or capitals, can still get through.
 
 Standard library only, Python 3.9 or newer. deidentify.html does the same thing in a browser, line for line,
 and tests/test_deidentify.py requires both to write byte-identical files from the same input.
@@ -74,14 +76,15 @@ CODE_WORDS = W('cpt hcpcs proc procedure icd dx diagnosis diag drg ndc rev reven
                'item service svc code codes tos pos')
 PLAN_PAIR = (PAYER - W('plan')) | AMOUNT | ID | ID_SUFFIX | W('name code codes type health benefit benefits primary '
                                                                'secondary tertiary')
-NAME_SOURCE = W('name first last middle mi fname lname patient pt guarantor insured subscriber')
+NAME_SOURCE = (NAME - W('employer')) | W('subscriber')       # the patient's name, and family or household names
+CARE = W('care treatment therapy')
 NOT_NAME = W('type status class category kind relationship rel')
 FREE_TEXT = 'free text, which can hold names'
 NAME_FIELD = 'a name or person field'
 DATEPART = W('month mo week wk day quarter qtr period')
 ATTR = W('cpt hcpcs code codes proc procedure mod modifier modifiers icd dx diagnosis diag pos place location loc '
          'facility site clinic department dept specialty status carc rarc denial denied source type category item '
-         'service svc sv it tos revenue rev drg ndc method mode flag level tier year')
+         'service svc sv it tos revenue rev drg ndc method mode flag level tier year cd')
 
 PREFIXES = 'VKLMNPQRST'
 DATE_FMTS = (re.compile(r'^([0-9]{1,2})[/-]([0-9]{1,2})[/-]([0-9]{4}|[0-9]{2})(?:[ T].*)?$'),     # month/day/year
@@ -107,12 +110,13 @@ INLINE = ((re.compile(r'[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}', A), '[e
 
 
 LETTER = r'A-Za-z\u00C0-\u00D6\u00D8-\u00F6\u00F8-\u024F'             # the Latin alphabet, accents included
-UPPER, LOWER = r'A-Z\u00C0-\u00D6\u00D8-\u00DE', r'a-z\u00DF-\u00F6\u00F8-\u00FF\u0100-\u024F'
-CAP_WORD = r"[%s](?:[%s]+|'[%s][%s]+)(?:-[%s][%s]+)?" % (UPPER, LOWER, UPPER, LOWER, UPPER, LOWER)
+UPPER, LOWER = r'A-Z\u00C0-\u00D6\u00D8-\u00DE\u0100-\u024F', r'a-z\u00DF-\u00F6\u00F8-\u00FF\u0100-\u024F'
+PART = r'[%s][%s]+(?:[%s][%s]+)?' % (UPPER, LOWER, UPPER, LOWER)          # Doe, McDoe, DeShawn
+CAP_WORD = r"(?:%s|[%s]'%s)(?:-%s)?" % (PART, UPPER, PART, PART)       # and O'Doe, Doe-Roe
 INITIAL = r'(?:[%s]|Mr|Mrs|Ms|Dr)\.' % UPPER
 NAME_WORD = re.compile(r'[%s]+' % LETTER)
 # a capitalized full name: Jane Doe, Doe, Jane, Jane Q. Doe, J. Doe, Dr. Doe
-NAME_RUN = re.compile(r"(?<![%s'])(?:(?:%s )*%s(?:,? (?:%s )*%s)+|(?:%s )+%s)(?![%s])"
+NAME_RUN = re.compile(r"(^|[^%s'])(?:(?:%s )*%s(?:,? (?:%s )*%s)+|(?:%s )+%s)(?![%s])"
                       % (LETTER, INITIAL, CAP_WORD, INITIAL, CAP_WORD, INITIAL, CAP_WORD, LETTER))
 
 
@@ -135,7 +139,7 @@ def classify(header):
     words = [w for w in tl if not w.isdigit()]
     if t & FREETEXT and not (words[-1] in CODE_LAST and t & FREETEXT <= CODED_TEXT):
         return 'drop', FREE_TEXT
-    if 'plan' in t and not t & PLAN_PAIR:
+    if 'plan' in t and (t & CARE or not t & PLAN_PAIR):
         return 'drop', FREE_TEXT                # a bare Plan, or a care or treatment plan
     if 'name' in t and t & PERSON:
         return 'drop', NAME_FIELD
@@ -336,6 +340,12 @@ def names_only(header):
     return bool(t & (PAYER | CODE_WORDS)) and t <= PAYER | CODE_WORDS | DESCRIBES
 
 
+def name_source(header):
+    """A column whose words are hidden from columns kept by hand: a name or person field, not its type or status."""
+    t = set(tokens(header))
+    return classify(header)[1] == NAME_FIELD and bool(t & NAME_SOURCE) and not t & NOT_NAME
+
+
 def scrub(cell, counts, amounts=False, names=None, runs=True):
     """A kept cell with any date, phone, email, link or long number inside it replaced. An Excel date cell
     becomes [date]. A plain amount passes through, and in an amount column so does any number. With names (the
@@ -359,7 +369,7 @@ def scrub(cell, counts, amounts=False, names=None, runs=True):
             return '[name]'
         text = NAME_WORD.sub(lambda m: hide(m) if m.group(0).lower() in names else m.group(0), text)
         if runs:
-            text = NAME_RUN.sub(hide, text)
+            text = NAME_RUN.sub(lambda m: m.group(1) + hide(m), text)
         if n[0]:
             counts['names'] = counts.get('names', 0) + n[0]
     return text
@@ -408,7 +418,8 @@ def run(filename, data, overrides=None, seed=None):
         if name in overrides:
             action, reason = overrides[name], 'set by hand'
         cols.append({'i': i, 'name': name, 'action': action, 'reason': reason, 'filled': len(filled),
-                     'scan': auto == 'drop' and action == 'keep', 'runs': not names_only(name)})
+                     'scan': auto == 'drop' and action == 'keep',
+                     'runs': not (names_only(name) and classify(name)[1] == FREE_TEXT)})
 
     if seed is None:
         seed = secrets.randbits(32)                     # the page keeps one per chosen file, so codes hold across changes
@@ -446,8 +457,7 @@ def run(filename, data, overrides=None, seed=None):
 
     inline, missing_days, unreadable = {}, 0, {}
     out_rows = []
-    name_cols = [c['i'] for c in cols if classify(c['name'])[1] == NAME_FIELD
-                 and set(tokens(c['name'])) & NAME_SOURCE and not set(tokens(c['name'])) & NOT_NAME]
+    name_cols = [c['i'] for c in cols if name_source(c['name'])]
     for idx, r in enumerate(body):
         out = []
         names = {w.lower() for i in name_cols for w in NAME_WORD.findall(r[i][0]) if len(w) >= 2}
@@ -506,6 +516,7 @@ def plural(n, one, many=None):
 
 
 def record(filename, sheet, h, body, cols, derived, missing_days, inline, unreadable):
+    has_names = any(name_source(c['name']) for c in cols)
     L = ['De-identification record', '',
          'Tool: Serious AI de-identifier v%s. It runs on the computer it is opened on, and nothing is uploaded.' % VERSION,
          'Method: HIPAA Safe Harbor, 45 CFR 164.514(b)(2).',
@@ -530,10 +541,12 @@ def record(filename, sheet, h, body, cols, derived, missing_days, inline, unread
         if c['reason'] == 'set by hand':
             line = line.replace(' (set by hand).', '.').rstrip('.') + '. Set by hand.'
         if c['scan']:
-            line += (' Since it would drop by default, this row\'s patient name and any capitalized full name in it '
-                     'became [name]. Other names can remain.' if c['runs'] else
-                     ' Since it would drop by default, this row\'s patient name in it became [name]. It names a payer '
-                     'or code, so its other capitalized words stay. Other names can remain.')
+            line += ' It would drop by default, so it was checked for names. ' + (
+                ('This row\'s patient name, where written in Latin letters, became [name]. ' if has_names else
+                 'No patient name column was found to check it against. ') +
+                (('So did any capitalized full name. ' if has_names else 'Any capitalized full name in it became [name]. ')
+                 if c['runs'] else 'It names a payer or code, so its %scapitalized words stay. ' % ('other ' if has_names else ''))
+                + 'Other names can remain.')
         L.append('- %s: %s' % (n, line))
     if derived:
         L.append('- %s: added, worked out before the dates were cut%s. Only the service year sits beside it, so the '
