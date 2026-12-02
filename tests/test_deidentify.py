@@ -55,9 +55,9 @@ def test_header_rules(header, action):
 
 def test_sample_meets_safe_harbor():
     f = outputs(SAMPLE_CSV)
-    out = table(f['sample-cpt-payment-report-deidentified.csv'])
+    out = table(pick(f, '-deidentified.csv'))
     head, rows = out[0], out[1:]
-    text = f['sample-cpt-payment-report-deidentified.csv']
+    text = pick(f, '-deidentified.csv')
     original = SAMPLE_CSV.read_text()
     assert len(rows) == 63
     for gone in ('Patient Name', 'Notes', 'Pt Phone', 'Remark', 'Sv It Desc'):
@@ -70,7 +70,7 @@ def test_sample_meets_safe_harbor():
     assert 'Tran Dt' not in head, 'a payment year beside days-to-pay could narrow down the service date'
     ages = {r[head.index('Age')] for r in rows}
     assert '90+' in ages and '92' not in ages
-    kept = table(outputs(SAMPLE_CSV, overrides={'Remark': 'keep'})['sample-cpt-payment-report-deidentified.csv'])
+    kept = table(pick(outputs(SAMPLE_CSV, overrides={'Remark': 'keep'}), '-deidentified.csv'))
     assert {r[kept[0].index('Remark')] for r in kept[1:]} >= {'Resubmitted [date], called [phone]', 'Paid as billed'}
     assert all(re.fullmatch(r'V[0-9]{4}', r[0]) for r in rows) and all(re.fullmatch(r'K[0-9]{4}', r[head.index('Member ID')]) for r in rows)
     assert rows == sorted(rows, key=lambda r: r[0]), 'rows are grouped by the random code, not in their original order'
@@ -78,9 +78,9 @@ def test_sample_meets_safe_harbor():
 
 def test_days_to_pay_and_the_key_match_the_original():
     f = outputs(SAMPLE_CSV)
-    out = table(f['sample-cpt-payment-report-deidentified.csv'])
+    out = table(pick(f, '-deidentified.csv'))
     head, rows = out[0], out[1:]
-    key = {r[2]: r[1] for r in table(f['sample-cpt-payment-report-visit-code-key.csv'])[1:] if r[0] == 'Enc#'}
+    key = {r[2]: r[1] for r in table(pick(f, '-visit-code-key.csv'))[1:] if r[0] == 'Enc#'}
     orig = table(SAMPLE_CSV.read_text())
     oh = orig[3]
     by_enc = {r[0]: r for r in orig[4:]}
@@ -110,38 +110,40 @@ def test_nextgen_report_as_is():
     name, data = nextgen_file()
     f = di.run(name, data, seed=7)
     stem = 'CPT Payment Report 11-21-2025 to 11-20-2026'
-    out = table(f[stem + '-deidentified.csv'])
+    out = table(pick(f, '-deidentified.csv'))
     head, rows = out[0], out[1:]
     assert head == ['Enc#', 'Payer Name', 'DOS', 'CPT', 'Billed Amt', 'Aprv Amt', 'Alwd Amt', 'Pay Amt', 'Source',
                     'Unit Price', 'Fin Class', 'Enc Referring', 'Days from DOS to Tran Dt']
-    assert '- Sv It Desc: dropped (free text, which can hold names).' in f[stem + '-deid-record.txt']
-    text = f[stem + '-deidentified.csv']
+    assert '- Sv It Desc: dropped (free text, which can hold names).' in pick(f, '-deid-record.txt')
+    text = pick(f, '-deidentified.csv')
     assert not re.search(r'55[0-9]{5}', text) and not re.search(r'[0-9]{1,2}/[0-9]{1,2}/[0-9]{2,4}', text)
     assert 'SAMPLE USER' not in text
     assert {r[2] for r in rows if r[2]} <= {'2025', '2026'}
     assert len([r for r in rows if r[-1]]) == 40 and {int(r[-1]) for r in rows if r[-1]} == set(range(5, 25))
-    assert any(r[1] == 'Grand Total' for r in rows)
-    record = f[stem + '-deid-record.txt']
+    assert len(rows) == 40 and not any('Total' in ''.join(r) for r in rows), 'the grand total and footer rows are left out'
+    record = pick(f, '-deid-record.txt')
     assert '- Tran Dt: dropped (a second date.' in record
-    key = table(f[stem + '-visit-code-key.csv'])
-    assert len(key) == 1 + 41 and key[0] == ['column', 'original value', 'visit code']
+    assert '2 rows under it left out (totals, page and printed-by lines' in record
+    key = table(pick(f, '-visit-code-key.csv'))
+    assert len(key) == 1 + 40 and key[0] == ['column', 'original value', 'visit code']
 
 
 def test_excel_and_csv_give_the_same_copy():
     a, b = outputs(SAMPLE_CSV), outputs(SAMPLE_XLSX)
-    assert a['sample-cpt-payment-report-deidentified.csv'] == b['sample-cpt-payment-report-deidentified.csv']
-    assert 'first sheet "CPT Payment Report"' in b['sample-cpt-payment-report-deid-record.txt']
+    assert pick(a, '-deidentified.csv') == pick(b, '-deidentified.csv')
+    assert 'Input: an Excel (.xlsx) file, its first sheet.' in pick(b, '-deid-record.txt')
+    assert 'CPT Payment Report' not in pick(b, '-deid-record.txt'), 'the sheet name stays out of the record'
 
 
 def test_record_and_overrides():
-    rec = outputs(SAMPLE_CSV)['sample-cpt-payment-report-deid-record.txt']
+    rec = pick(outputs(SAMPLE_CSV), '-deid-record.txt')
     assert '3 rows above it left out' in rec and '- Notes: dropped (free text, which can hold names).' in rec
     assert '1. Names: dropped: Patient Name.' in rec and '4-5. Phone and fax numbers: dropped: Pt Phone.' in rec
     f = outputs(SAMPLE_CSV, overrides={'Notes': 'keep', 'Remark': 'drop'})
-    head = table(f['sample-cpt-payment-report-deidentified.csv'])[0]
+    head = table(pick(f, '-deidentified.csv'))[0]
     assert 'Notes' in head and 'Remark' not in head
-    assert '- Notes: kept. Set by hand.' in f['sample-cpt-payment-report-deid-record.txt']
-    assert '[date]' in f['sample-cpt-payment-report-deidentified.csv'], 'kept notes still lose their dates'
+    assert '- Notes: kept. Set by hand.' in pick(f, '-deid-record.txt')
+    assert '[date]' in pick(f, '-deidentified.csv'), 'kept notes still lose their dates'
 
 
 def edge_file():
@@ -158,17 +160,17 @@ def edge_file():
 def test_edge_cases():
     name, data = edge_file()
     f = di.run(name, data, None, 5)
-    out = table(f['edge-deidentified.csv'])
+    out = table(pick(f, '-deidentified.csv'))
     head, rows = out[0], out[1:]
     assert head == ['Account', 'Svc Date', 'Payer', 'Code', 'Code (2)', 'Amount', 'Days from Svc Date to Posted']
-    rec = f['edge-deid-record.txt']
+    rec = pick(f, '-deid-record.txt')
     assert '- Item Detail: dropped (free text, which can hold names).' in rec and '- Column 8: dropped (not recognized).' in rec
     assert '(1 not readable as a date, left blank)' in rec
     first = [r for r in rows if r[1] == '2025'][0]
     assert first[2] == 'SAMPLE PLAN, X' and first[-1] == '30'
     assert '3. Dates: cut to the year in Svc Date. Dropped beside the days column: Posted.' in rec
     f2 = di.run(name, data, {'Item Detail': 'keep'}, 5)
-    t = f2['edge-deidentified.csv']
+    t = pick(f2, '-deidentified.csv')
     assert '4417733' not in t and 'example.com' not in t and '[number]' in t and '[email]' in t
 
 
@@ -185,19 +187,19 @@ def review_file():
 
 def test_review_cases():
     name, data = review_file()
-    assert table(di.run(name, data, None, 3)['review-deidentified.csv'])[0] == ['Enc#', 'Payer', 'Amount'], \
+    assert table(pick(di.run(name, data, None, 3), '-deidentified.csv'))[0] == ['Enc#', 'Payer', 'Amount'], \
         'the bucket columns aren\'t recognized and Remark is free text, so they drop by default'
     f = di.run(name, data, {'Remark': 'keep'}, 3)
-    out = table(f['review-deidentified.csv'])
+    out = table(pick(f, '-deidentified.csv'))
     head, rows = out[0], out[1:]
     assert head == ['Enc#', 'Payer', 'Remark', 'Amount']
-    text = f['review-deidentified.csv']
+    text = pick(f, '-deidentified.csv')
     assert not re.search(r'4410[0-9]{2}', text) and '123456789' not in text and '20260304' not in text and '1931' not in text
     remarks = {r[2] for r in rows}
     assert remarks == {'[number]', '[date]', 'Resubmitted [date]', 'appeal [date]', 'seen [date]', 'called on [date]',
                        'Decreased 5 units', 'Paid as billed'}
     assert {r[3] for r in rows} == {'1234567'}, 'whole numbers in an amount column pass through'
-    assert 'could be birth dates' in f['review-deid-record.txt']
+    assert 'could be birth dates' in pick(f, '-deid-record.txt')
 
 
 FIRST = ['Zorvia', 'Ambrel', 'Quenna', 'Tobrin', 'Ilsevy', 'Marrek']
@@ -229,16 +231,16 @@ NAME_WORDS = re.compile('|'.join(FIRST + LAST + ['Bartholomew', 'Finchwick']), r
 def test_free_text_columns_drop_a_patient_name(header):
     name, data = name_leak_file()
     f = di.run(name, data, None, 4)
-    assert header not in table(f['leak-deidentified.csv'])[0]
-    assert ('- %s: dropped (free text, which can hold names).' % header) in f['leak-deid-record.txt']
-    assert not NAME_WORDS.search(f['leak-deidentified.csv']), 'a patient name survived'
-    assert not NAME_WORDS.search(f['leak-deid-record.txt'])
+    assert header not in table(pick(f, '-deidentified.csv'))[0]
+    assert ('- %s: dropped (free text, which can hold names).' % header) in pick(f, '-deid-record.txt')
+    assert not NAME_WORDS.search(pick(f, '-deidentified.csv')), 'a patient name survived'
+    assert not NAME_WORDS.search(pick(f, '-deid-record.txt'))
 
 
 @pytest.mark.parametrize('header', list(PAYER_VALUES))
 def test_payer_columns_stay_for_the_payer_check(header):
     name, data = name_leak_file()
-    out = table(di.run(name, data, None, 4)['leak-deidentified.csv'])
+    out = table(pick(di.run(name, data, None, 4), '-deidentified.csv'))
     assert header in out[0]
     assert {r[out[0].index(header)] for r in out[1:]} == {PAYER_VALUES[header]}
 
@@ -264,7 +266,7 @@ def test_free_text_and_name_rules_come_before_provider_and_payer(header, action)
 def test_a_free_text_column_kept_by_hand_loses_names():
     name, data = name_leak_file()
     f = di.run(name, data, {h: 'keep' for h in FREE_TEXT_HEADERS}, 4)
-    text, rec = f['leak-deidentified.csv'], f['leak-deid-record.txt']
+    text, rec = pick(f, '-deidentified.csv'), pick(f, '-deid-record.txt')
     out = table(text)
     assert all(h in out[0] for h in FREE_TEXT_HEADERS)
     assert not NAME_WORDS.search(text), 'a name survived in a column kept by hand'
@@ -297,16 +299,18 @@ ACCENT_WORDS = re.compile('Núñez|José|Brénnavar|Zoë|Núñ|Brénn|Tobrin|Osk
 def test_names_with_accents_and_initials_go_and_payer_names_stay():
     name, data = accent_file()
     f = di.run(name, data, ACCENT_KEEP, 6)
-    text, rec = f['accent-deidentified.csv'], f['accent-deid-record.txt']
+    text, rec = pick(f, '-deidentified.csv'), pick(f, '-deid-record.txt')
     out = table(text)
     col = lambda h: {r[out[0].index(h)] for r in out[1:]}
     assert not ACCENT_WORDS.search(text) and not ACCENT_WORDS.search(rec)
     assert col('Notes') == {'f/u for [name] [name], new patient, office visit, spoke with [name] and [name]'}
     assert col('Payer Desc') == {'Sample Health Gold'} and col('Plan') == {'Sample Plan Part B'}
     checked = '- %s: kept. Set by hand. It would drop by default, so it was checked for names. This row\'s patient ' \
-              'name became [name] where its letters are A to Z or accented Latin letters up to U+024F. '
+              'name became [name], in any alphabet. '
     assert checked % 'Payer Desc' + 'It names a payer or code, so its other capitalized words stay.' in rec
-    assert checked % 'Notes' + 'So did any capitalized full name. Other names can remain.' in rec
+    assert checked % 'Notes' + 'So did any capitalized full name and any other word with a capital in it, except the ' \
+        'first word of a sentence when only its first letter is a capital. Numbers of 4 or 5 digits became [number]. ' \
+        'Other names can remain.' in rec
     assert 'Inside kept columns, replaced: 24 names.' in rec
     assert 'constructor' not in out[0]
 
@@ -327,25 +331,27 @@ def noname_file():
 def test_kept_text_without_a_name_column_says_so_and_catches_more_name_shapes():
     name, data = noname_file()
     f = di.run(name, data, NONAME_KEEP, 2)
-    text, rec = f['noname-deidentified.csv'], f['noname-deid-record.txt']
+    text, rec = pick(f, '-deidentified.csv'), pick(f, '-deid-record.txt')
     assert not re.search('McQuellan|Šimkovar|MacTavish|Oskendale', text)
     assert '- Notes: kept. Set by hand. It would drop by default, so it was checked for names. No patient name column ' \
-           'was found to check it against. Any capitalized full name in it became [name]. Other names can remain.' in rec
+           'was found to check it against. Any capitalized full name in it became [name], and so did any other word ' \
+           'with a capital in it, except the first word of a sentence when only its first letter is a capital. ' \
+           'Numbers of 4 or 5 digits became [number]. Other names can remain.' in rec
     assert 'patient name became' not in rec
 
     sexed = 'Enc#,Patient Sex,Last Activity,Payer Name,Notes,Sv It Desc\n' + ''.join(
         '%d,F,called,SAMPLE PLAN A,zorvia called back,Office Visit Established\n' % (9300 + n) for n in range(3))
     g = di.run('sexed.csv', sexed.encode(), {'Notes': 'keep', 'Sv It Desc': 'keep'}, 2)
-    assert 'zorvia called back' in g['sexed-deidentified.csv'], 'no name column, so the lowercase name is not caught'
-    assert 'Office Visit Established' in g['sexed-deidentified.csv']
-    grec = g['sexed-deid-record.txt']
+    assert 'zorvia called back' in pick(g, '-deidentified.csv'), 'no name column, so the lowercase name is not caught'
+    assert 'Office Visit Established' in pick(g, '-deidentified.csv')
+    grec = pick(g, '-deid-record.txt')
     assert 'No patient name column was found to check it against.' in grec and 'patient name became' not in grec
     assert '- Sv It Desc: kept. Set by hand. It would drop by default. No name check ran:' in grec
     assert '- Service: kept. Set by hand.' in rec, 'the content rule dropped it, so capitalized names are still checked'
 
     family = 'Enc#,Responsible Party,Notes\n' + ''.join('%d,"Vashmere, Marrek",aunt marrek vashmere called\n' % (9200 + n)
                                                      for n in range(3))
-    out = di.run('family.csv', family.encode(), {'Notes': 'keep'}, 2)['family-deidentified.csv']
+    out = pick(di.run('family.csv', family.encode(), {'Notes': 'keep'}, 2), '-deidentified.csv')
     assert 'marrek' not in out and 'vashmere' not in out
 
 
@@ -362,7 +368,205 @@ def test_excel_dates_inside_kept_columns_and_bad_serials():
 def test_codes_hold_for_one_seed_whatever_else_changes():
     a = di.run(SAMPLE_CSV.name, SAMPLE_CSV.read_bytes(), None, 9)
     b = di.run(SAMPLE_CSV.name, SAMPLE_CSV.read_bytes(), {'Remark': 'drop', 'Notes': 'keep'}, 9)
-    assert a['sample-cpt-payment-report-visit-code-key.csv'] == b['sample-cpt-payment-report-visit-code-key.csv']
+    assert pick(a, '-visit-code-key.csv') == pick(b, '-visit-code-key.csv')
+
+
+# ---------- leak paths filed December 2, 2026 (issues 16 to 26). Every name and row is made up. ----------
+def pick(files, suffix):
+    return next(v for k, v in files.items() if k.endswith(suffix))
+
+
+def selfpay_file():
+    """Made-up rows: a self-pay row whose payer cell carries a guarantor's name, plain self-pay rows, and payer names
+    that must stay as they are. Sample data."""
+    lines = ['Enc#,Payer Name,DOS,CPT,Pay Amt,Fin Class,Enc Referring']
+    payers = ['"SELF PAY, QUELLWRIGHT ZORVIA"', 'SAMPLE PLAN A', 'SELF-PAY', 'Self Pay (Guarantor)', 'Sample Health of Texas',
+              'Cash - Tavisholt Ambrel', 'Patient Responsibility', 'Private pay per Oskendale']
+    for n, p in enumerate(payers * 3):
+        lines.append('%d,%s,01/%02d/2026,99213,40.00,%s,SAMPLE PROVIDER ONE MD' % (7700 + n, p, n + 1,
+                                                                                   'Self Pay' if n % 2 == 0 else 'Commercial'))
+    return 'selfpay.csv', ('\n'.join(lines) + '\n').encode()
+
+
+def test_16_self_pay_payer_cells_keep_only_self_pay():
+    name, data = selfpay_file()
+    f = di.run(name, data, None, 3)
+    text, rec = pick(f, '-deidentified.csv'), pick(f, '-deid-record.txt')
+    out = table(text)
+    assert not re.search('QUELLWRIGHT|ZORVIA|Tavisholt|Ambrel|Oskendale', text, re.I)
+    assert {r[out[0].index('Payer Name')] for r in out[1:]} == {
+        'Self pay', 'SAMPLE PLAN A', 'SELF-PAY', 'Self Pay (Guarantor)', 'Sample Health of Texas', 'Patient Responsibility'}
+    assert {r[out[0].index('Fin Class')] for r in out[1:]} == {'Self Pay', 'Commercial'}
+    assert {r[out[0].index('Enc Referring')] for r in out[1:]} == {'SAMPLE PROVIDER ONE MD'}
+    assert 'Inside kept columns, replaced: 9 self-pay payer cells with more words than self pay.' in rec
+
+
+@pytest.mark.parametrize('header,action', [
+    ('Payer Response', 'drop'), ('Staff Action', 'drop'), ('Payment Plan', 'drop'), ('Behavioral Health Plan', 'drop'),
+    ('Service Info', 'drop'), ('Insurance Information', 'drop'), ('Pay Plan', 'drop'),
+    ('Plan Payment', 'keep'), ('Health Plan', 'keep'), ('Insurance Plan', 'keep'), ('Plan Paid Amt', 'keep'),
+    ('Payer Name', 'keep'), ('Source', 'keep'), ('Fin Class', 'keep'), ('Enc Referring', 'keep'), ('CPT', 'keep')])
+def test_17_more_free_text_headers_drop(header, action):
+    assert di.classify(header)[0] == action
+
+
+def typed_file(n_rows):
+    """Made-up rows: columns whose headers keep by default but whose cells are typed text with a made-up name,
+    beside the kinds of column the payer check needs. Short exports, so no 20-row floor can help. Sample data."""
+    lines = ['Enc#,Payer Name,CPT,Pay Amt,Status,Diagnosis,Service Line,Enc Referring']
+    for n in range(n_rows):
+        who = ['Zorvia Quellwright', 'Ambrel Tavisholt', 'Quenna Brennavar'][n % 3]
+        lines.append('%d,SAMPLE PLAN %s,9921%d,40.00,"waiting on %s to call back %d",pt states %s fell at home,'
+                     'f/u for %s,SAMPLE PROVIDER ONE MD' % (7800 + n, 'AB'[n % 2], n % 5, who, n, who.split()[0], who))
+    return 'typed.csv', ('\n'.join(lines) + '\n').encode()
+
+
+@pytest.mark.parametrize('n_rows', [3, 12, 30])
+def test_17_20_typed_text_drops_at_any_size(n_rows):
+    name, data = typed_file(n_rows)
+    f = di.run(name, data, None, 3)
+    text, rec = pick(f, '-deidentified.csv'), pick(f, '-deid-record.txt')
+    assert table(text)[0] == ['Enc#', 'Payer Name', 'CPT', 'Pay Amt', 'Enc Referring']
+    assert not re.search('Zorvia|Ambrel|Quenna|Quellwright', text)
+    for h in ('Status', 'Diagnosis', 'Service Line'):
+        assert '- %s: dropped (free text, which can hold names).' % h in rec
+
+
+@pytest.mark.parametrize('header,action', [
+    ('Insurance Guarantor', 'drop'), ('Insurance Holder Name', 'drop'), ('Ins Insured', 'drop'),
+    ('Financial Responsible Party', 'drop'), ('Insurance Holder', 'drop'), ('Plan Subscriber Name', 'drop'),
+    ('Third Party Payer', 'keep'), ('Patient Insurance', 'keep'), ('Pt Ins', 'keep'), ('Patient Payer', 'keep'),
+    ('Insured ID', 'code'), ('Guarantor Balance', 'keep')])
+def test_18_a_person_word_beside_a_payer_word_drops(header, action):
+    assert di.classify(header)[0] == action
+
+
+def letters_file():
+    """Made-up rows: patient names in Vietnamese (composed and decomposed) and Cyrillic, a name in capitals, a single
+    name and a lowercase name in a note. Sample data."""
+    import unicodedata
+    lines = ['Enc#,Patient Name,Notes']
+    notes = ['f/u Thị Nguyễn', unicodedata.normalize('NFD', 'f/u Thị Nguyễn'), 'Иван Петров called',
+             'SPOKE WITH MARREK VASHMERE', 'called Bartholomew back', 'ambrel tavisholt called']
+    pts = ['"Nguyễn, Thị"', '"' + unicodedata.normalize('NFD', 'Nguyễn, Thị') + '"', '"Петров, Иван"',
+           '"Quellwright, Zorvia"', '"Quellwright, Zorvia"', '"Quellwright, Zorvia"']
+    for n, (p, t) in enumerate(zip(pts, notes)):
+        lines.append('%d,%s,%s' % (7900 + n, p, t))
+    return 'letters.csv', ('\n'.join(lines) + '\n').encode('utf-8')
+
+
+def test_19_names_past_latin_and_names_in_capitals_go():
+    name, data = letters_file()
+    f = di.run(name, data, {'Notes': 'keep'}, 3)
+    out = table(pick(f, '-deidentified.csv'))
+    got = {r[out[0].index('Notes')] for r in out[1:]}
+    assert got == {'f/u [name] [name]', '[name] [name] called', '[name] [name] [name] [name]', 'called [name] back',
+                   'ambrel tavisholt called'}, got
+    rec = pick(f, '-deid-record.txt')
+    assert 'This row\'s patient name became [name], in any alphabet.' in rec
+
+
+def test_20_the_content_rule_needs_no_20_rows():
+    lines = ['Enc#,Payer Name,Service Line']
+    for n in range(12):
+        lines.append('%d,SAMPLE PLAN A,f/u for %s' % (8000 + n, ['Zorvia Quellwright', 'Ambrel Tavisholt', 'Ilsevy Pirrowyn',
+                                                               'Tobrin Oskendale'][n % 4]))
+    f = di.run('small.csv', ('\n'.join(lines) + '\n').encode(), None, 3)
+    assert table(pick(f, '-deidentified.csv'))[0] == ['Enc#', 'Payer Name']
+
+
+def _xlsx_with_sheet(sheet):
+    import zipfile
+    src = zipfile.ZipFile(io.BytesIO(SAMPLE_XLSX.read_bytes()))
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, 'w', zipfile.ZIP_DEFLATED) as z:
+        for n in src.namelist():
+            b = src.read(n)
+            if n == 'xl/workbook.xml':
+                b = b.replace(b'name="CPT Payment Report"', ('name="%s"' % sheet).encode())
+            z.writestr(n, b)
+    return buf.getvalue()
+
+
+def test_21_file_and_sheet_names_stay_out_of_the_outputs():
+    f = di.run('QUELLWRIGHT ZORVIA cpt payment report.csv', SAMPLE_CSV.read_bytes(), None, 3)
+    assert sorted(f) == ['cpt-payment-report-deid-record.txt', 'cpt-payment-report-deidentified.csv',
+                         'cpt-payment-report-visit-code-key.csv']
+    assert not re.search('QUELLWRIGHT|ZORVIA', ''.join(f.values()), re.I)
+    g = di.run('Zorvia statement.xlsx', _xlsx_with_sheet('QUELLWRIGHT Z'), None, 3)
+    assert sorted(g) == ['export-deid-record.txt', 'export-deidentified.csv', 'export-visit-code-key.csv']
+    assert not re.search('QUELLWRIGHT|ZORVIA', ''.join(g.values()), re.I)
+    assert 'Input: an Excel (.xlsx) file, its first sheet.' in pick(g, '-deid-record.txt')
+    assert 'Input: a CSV file.' in pick(f, '-deid-record.txt')
+
+
+def footer_file():
+    """Made-up rows in NextGen's column order with a payer column third, then a subtotal, a grand total, a printed-by
+    line that names someone under the payer column, a page line and a one-cell footer. Sample data."""
+    lines = ['Enc#,DOS,Payer Name,CPT,Pay Amt,Fin Class']
+    for n in range(8):
+        lines.append('%d,01/%02d/2026,SAMPLE PLAN %s,99213,40.00,Commercial' % (5600 + n, n + 1, 'AB'[n % 2]))
+    lines += ['', ',,Subtotal for SAMPLE PLAN A,,160.00,', ',,Grand Total,,320.00,',
+              ',,Printed by SAMPLE USER for QUELLWRIGHT Z,,,', 'Page 1 of 1,,,,,', ',,,,,Run by Tavisholt']
+    return 'footer.csv', ('\n'.join(lines) + '\n').encode()
+
+
+def test_22_total_and_footer_rows_are_left_out():
+    name, data = footer_file()
+    f = di.run(name, data, None, 3)
+    text, rec, key = pick(f, '-deidentified.csv'), pick(f, '-deid-record.txt'), pick(f, '-visit-code-key.csv')
+    out = table(text)
+    assert len(out) == 1 + 8
+    assert not re.search('QUELLWRIGHT|Tavisholt|Total|Printed|Page', text)
+    assert 'Page' not in key and len(table(key)) == 1 + 8
+    assert 'Rows: 8, under the header row. 0 rows above it left out (report titles). 5 rows under it left out ' \
+           '(totals, page and printed-by lines, and lines with only one cell filled).' in rec
+
+
+def short_file():
+    lines = ['Enc#,CPT,Payer Name,Pay Amt,Remark']
+    remarks = ['moved to 93101, acct 44172', 'paid $1,200.50 and $45.00', 'room 312, 5 units', 'appeal 2026']
+    cpts = ['99214', '99214-25', 'G2211', '36415']
+    for n in range(4):
+        lines.append('%d,%s,SAMPLE PLAN A,40.00,"%s"' % (8100 + n, cpts[n], remarks[n]))
+    return 'short.csv', ('\n'.join(lines) + '\n').encode(), cpts
+
+
+def test_23_short_numbers_go_in_text_kept_by_hand_and_codes_stay():
+    name, data, cpts = short_file()
+    f = di.run(name, data, {'Remark': 'keep'}, 3)
+    out = table(pick(f, '-deidentified.csv'))
+    col = lambda h: {r[out[0].index(h)] for r in out[1:]}
+    assert col('Remark') == {'moved to [number], acct [number]', 'paid $1,200.50 and $45.00', 'room 312, 5 units',
+                             'appeal [number]'}
+    assert col('CPT') == set(cpts)
+
+
+def test_25_a_person_column_without_names_is_not_a_name_column():
+    for head, vals in (('Emergency', ['Y', 'N']), ('Contact', ['805-555-0101', '']), ('MI', ['Q', 'J'])):
+        lines = ['Enc#,%s,Notes' % head] + ['%d,%s,zorvia paid' % (8200 + n, vals[n % 2]) for n in range(4)]
+        f = di.run('flag.csv', ('\n'.join(lines) + '\n').encode(), {'Notes': 'keep'}, 3)
+        rec = pick(f, '-deid-record.txt')
+        assert 'No patient name column was found to check it against.' in rec, head
+        assert 'patient name became' not in rec, head
+
+
+@pytest.mark.parametrize('second', ['Guarantor 2', 'Insured 2', 'Emergency Contact 1', 'Patient Nm', 'Patient Full'])
+def test_26_numbered_and_short_name_headers_feed_the_name_check(second):
+    lines = ['Enc#,Patient Name,%s,Notes' % second] + [
+        '%d,"Pirrowyn, Ilsevy","QUELLWRIGHT, ZORVIA",zorvia paid' % (8300 + n) for n in range(3)]
+    f = di.run('second.csv', ('\n'.join(lines) + '\n').encode(), {'Notes': 'keep'}, 3)
+    out = table(pick(f, '-deidentified.csv'))
+    assert {r[out[0].index('Notes')] for r in out[1:]} == {'[name] paid'}
+
+
+@pytest.mark.parametrize('header', ['Patient Sex', 'Patient Gender', 'Patient Language', 'Last Activity', 'Emergency'])
+def test_25_26_person_details_still_do_not_feed_the_name_check(header):
+    lines = ['Enc#,%s,Notes' % header] + ['%d,Female,female zorvia paid' % (8400 + n) for n in range(3)]
+    f = di.run('detail.csv', ('\n'.join(lines) + '\n').encode(), {'Notes': 'keep'}, 3)
+    out = table(pick(f, '-deidentified.csv'))
+    assert {r[out[0].index('Notes')] for r in out[1:]} == {'female zorvia paid'}
+    assert 'patient name became' not in pick(f, '-deid-record.txt')
 
 
 # ---------- 2 and 3. the page ----------
@@ -422,9 +626,9 @@ def test_page_makes_no_network_requests(browser, tmp_path):
     print(f'\nRequests during a full run and {SETTLE_MS / 1000:g} s after the last save: {len(log)} (the page itself: '
           f'{log.count(url)}). Files saved: {len(saved)}. Network requests: {len(bad)}. Windows or tabs: {windows}')
     assert windows == 1 and bad == [], bad
-    copy = table(saved['sample-cpt-payment-report-deidentified.csv'])
+    copy = table(pick(saved, '-deidentified.csv'))
     assert 'Source' not in copy[0] and 'Patient Name' not in copy[0] and len(copy) == 64
-    assert '- Source: dropped. Set by hand.' in saved['sample-cpt-payment-report-deid-record.txt']
+    assert '- Source: dropped. Set by hand.' in pick(saved, '-deid-record.txt')
 
 
 def test_recorder_catches_a_late_request(browser, tmp_path):
@@ -464,9 +668,29 @@ def test_source_has_no_network_code():
     assert "connect-src 'none'" in src and "default-src 'none'" in src
 
 
-@pytest.mark.parametrize('case', ['csv', 'xlsx', 'edge', 'edge-override', 'review', 'nextgen', 'leak', 'leak-keep', 'accent', 'noname'])
+def second_file():
+    """Made-up rows: a patient name column, every kind of second person column, flag columns and notes. Sample data."""
+    lines = ['Enc#,Patient Name,Guarantor 2,Insured 2,Emergency Contact 1,Patient Nm,Emergency,Contact,MI,Patient Sex,Notes']
+    for n in range(4):
+        lines.append('%d,"Pirrowyn, Ilsevy","QUELLWRIGHT, ZORVIA",Tavisholt,"Brennavar, Quenna",Oskendale,%s,805-555-0101,Q,'
+                     'Female,"zorvia, ambrel, quenna and tobrin paid. Female, Y"' % (8500 + n, 'YN'[n % 2]))
+    return 'second.csv', ('\n'.join(lines) + '\n').encode()
+
+
+NEW_CASES = {'selfpay': (selfpay_file, {}), 'typed3': (lambda: typed_file(3), {}), 'typed30': (lambda: typed_file(30), {}),
+             'letters': (letters_file, {'Notes': 'keep'}), 'footer': (footer_file, {}),
+             'short': (lambda: short_file()[:2], {'Remark': 'keep', 'Payer Name': 'keep'}),
+             'second': (second_file, {'Notes': 'keep', 'Emergency': 'keep'}),
+             'sheet': (lambda: ('Zorvia statement.xlsx', _xlsx_with_sheet('QUELLWRIGHT Z')), {'Notes': 'keep'}),
+             'filename': (lambda: ('QUELLWRIGHT ZORVIA cpt payment report.csv', SAMPLE_CSV.read_bytes()), {'Remark': 'keep'})}
+
+
+@pytest.mark.parametrize('case', ['csv', 'xlsx', 'edge', 'edge-override', 'review', 'nextgen', 'leak', 'leak-keep', 'accent', 'noname']
+                         + list(NEW_CASES))
 def test_page_matches_script(browser, case):
-    if case == 'csv':
+    if case in NEW_CASES:
+        (name, data), ov = NEW_CASES[case][0](), NEW_CASES[case][1]
+    elif case == 'csv':
         name, data, ov = SAMPLE_CSV.name, SAMPLE_CSV.read_bytes(), {}
     elif case == 'xlsx':
         name, data, ov = SAMPLE_XLSX.name, SAMPLE_XLSX.read_bytes(), {}
@@ -531,7 +755,7 @@ def test_page_codes_hold_across_a_column_change(browser, tmp_path):
 def test_cli_writes_three_files(tmp_path):
     r = subprocess.run([sys.executable, str(ROOT / 'deidentify.py'), str(SAMPLE_XLSX), '--out', str(tmp_path), '--keep', 'Notes'],
                        check=True, capture_output=True, text=True)
-    assert sorted(p.name for p in tmp_path.iterdir()) == ['sample-cpt-payment-report-deid-record.txt',
-                                                          'sample-cpt-payment-report-deidentified.csv',
-                                                          'sample-cpt-payment-report-visit-code-key.csv']
+    assert sorted(p.name for p in tmp_path.iterdir()) == ['cpt-payment-report-deid-record.txt',
+                                                          'cpt-payment-report-deidentified.csv',
+                                                          'cpt-payment-report-visit-code-key.csv']
     assert 'Share only the -deidentified.csv' in r.stdout

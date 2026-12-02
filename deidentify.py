@@ -5,40 +5,48 @@ on the practice's own computer.
     python3 deidentify.py "CPT Payment Report.xlsx" --out deidentified
 
 Reads a CSV or an Excel (.xlsx) export and writes three files:
-  <name>-deidentified.csv     the copy that can be shared
-  <name>-deid-record.txt      what was done to every column, and the 18 Safe Harbor identifiers checked
-  <name>-visit-code-key.csv   original numbers and their visit codes. Keep it at the practice, never send it.
+  <label>-deidentified.csv     the copy that can be shared
+  <label>-deid-record.txt      what was done to every row and column, and the 18 Safe Harbor identifiers checked
+  <label>-visit-code-key.csv   original numbers and their visit codes. Keep it at the practice, never send it.
+<label> keeps only words from a fixed list (cpt, payment, report and the like), or is export, and the record leaves
+out the file and sheet names, since either can hold a patient's name.
 
-Each column is handled by its header, then checked by its contents:
+Total, subtotal, page, printed-by and run-by lines, and lines with only one cell filled, are left out. Each column is
+handled by its header, then checked by its contents:
   - Account, encounter, claim, member and similar numbers become random visit codes (164.514(c)): a code is not
     made from anything about the patient, and the key never leaves the practice.
   - Every date becomes its year. When a service date and a payment date sit side by side, the days between them
     are worked out first and added as a column, and the payment date is dropped: a payment year beside the gap
     could narrow down the service date.
-  - Names, addresses, phone numbers, birth dates and other direct identifiers are dropped.
-  - Free text is dropped: any header with a word like note, comment, memo, message, narrative, reason, description
-    or remark, and a bare Plan (a care plan) unless a payer, name, type, ID or amount word sits beside it. These
-    rules come before the provider and payer rules, so Provider Comments and Insurance Notes drop too. A header
-    whose last word is code or codes (Reason Code, Remark Codes) holds codes, not text, and isn't free text.
+  - Names, addresses, phone numbers, birth dates and other direct identifiers are dropped, and so is another person
+    named beside a payer word (Insurance Guarantor, Ins Insured).
+  - Free text is dropped: any header with a word like note, comment, memo, message, narrative, reason, description,
+    remark, response, action or info, a bare Plan (a care plan) unless a payer, name, type, ID or amount word sits
+    beside it, and a care, treatment, behavioral or payment plan. These rules come before the provider and payer
+    rules, so Provider Comments and Insurance Notes drop too. A header whose last word is code or codes (Reason Code,
+    Remark Codes) holds codes, not text, and isn't free text. A column the header rules keep drops as free text too
+    when at least half its cells read as typed, or most of its cells differ and average over 25 characters.
   - Amounts, codes, payer and provider names are kept. Any dates, phone numbers, emails or long numbers typed
-    inside them are replaced.
+    inside them are replaced, and a payer cell that says self pay and holds more words (a guarantor's name) becomes
+    Self pay. Any other name typed into a payer or provider column stays.
   - Columns it doesn't recognize are dropped too, and the record names every dropped column. Use --keep to keep
-    one. A column kept by hand over a default drop is also checked for names. When the file has a patient name
-    column (or a guarantor, relative or other person's name), each word of it becomes [name] in that row's kept
-    text. Only letters A to Z and the accented Latin letters up to U+024F are read, so a letter outside them (the
-    tone marks of Vietnamese, say, or Cyrillic) splits or skips a word. A capitalized full name (Jane Doe, Doe, Jane,
-    Jane Q. Doe, J. Doe, Dr. Doe, Sarah McDoe) becomes [name] too, except in a column whose header names a payer or a
-    code and its description, such as Payer Desc or CPT Description. The record says which checks ran and counts
-    what was replaced. Any other name, such as a single name or one in lowercase or capitals, can still get through.
+    one. A column kept by hand over a default drop loses numbers of 4 or 5 digits and is checked for names. When the
+    file has a column of names (the patient's, or a guarantor's, relative's or other person's, Guarantor 2 too) whose
+    cells hold names rather than flags, each word of that row's names becomes [name], in any alphabet. A capitalized
+    full name (Jane Doe, Doe, Jane, Jane Q. Doe, J. Doe, Dr. Doe) becomes [name] too, and so does any other word with
+    a capital in it except a sentence's first word when only its first letter is a capital, unless the column's header
+    names a payer or a code and its description, such as Payer Desc or CPT Description. The record says which checks
+    ran and counts what was replaced. A name in lowercase, a single name opening a sentence, or a name in a script
+    without capitals can still get through.
 
 Standard library only, Python 3.9 or newer. deidentify.html does the same thing in a browser, line for line,
 and tests/test_deidentify.py requires both to write byte-identical files from the same input.
 """
-import argparse, csv, datetime, io, math, re, secrets, sys, zipfile
+import argparse, csv, datetime, io, math, re, secrets, sys, unicodedata, zipfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-VERSION = '0.2.0'
+VERSION = '0.3.0'
 
 # ---------- header words ----------
 W = lambda s: set(s.split())
@@ -64,11 +72,14 @@ AMOUNT = W('amt amount amounts charge charges chg billed allowed alwd allow appr
            'writeoff wo total units unit qty quantity resp responsibility days count cnt rvu rate expected variance')
 PAYER = W('payer payor insurance ins carrier plan fin financial class product network contract lob')
 NAME = W('name patient pt guarantor insured responsible party first last middle mi fname lname relative spouse '
-         'mother father employer emergency contact kin')
-PERSON = W('patient pt guarantor insured subscriber responsible party relative spouse mother father emergency contact kin')
+         'mother father employer emergency contact kin holder policyholder')
+PERSON = W('patient pt guarantor insured subscriber responsible party relative spouse mother father emergency contact kin '
+           'holder policyholder')
+OTHER_PERSON = W('guarantor insured subscriber holder policyholder responsible relative spouse mother father emergency '
+                 'contact kin')                  # beside a payer word, a person other than the patient: Insurance Guarantor
 FREETEXT = W('note notes nte comment comments cmt cmts cmnt memo memos message messages msg text narrative reason '
              'reasons rsn desc descr descrip description descriptions remark remarks rmk explanation explain instruction '
-             'instructions complaint summary')
+             'instructions complaint summary response responses action actions info information')
 CODED_TEXT = W('reason reasons rsn remark remarks rmk')      # Reason Code, Remark Codes, Adj Reason Cd hold codes
 CODE_LAST = W('code codes cd')
 DESCRIBES = W('desc descr descrip description descriptions')
@@ -77,8 +88,20 @@ CODE_WORDS = W('cpt hcpcs proc procedure icd dx diagnosis diag drg ndc rev reven
 PLAN_PAIR = (PAYER - W('plan')) | AMOUNT | ID | ID_SUFFIX | W('name code codes type health benefit benefits primary '
                                                                'secondary tertiary')
 NAME_SOURCE = (NAME - W('employer')) | W('subscriber')       # the patient's name, and family or household names
-CARE = W('care treatment therapy')
+CARE = W('care treatment therapy behavioral mental')
+PAY_PLAN = W('payment pay pmt')                   # Payment Plan, Pay Plan: an arrangement with the patient
 NOT_NAME = W('type status class category kind relationship rel')
+NAME_HEAD = W('name fname lname nm surname')
+NAME_ONLY = NAME_SOURCE | W('nm surname full given family maiden preferred legal nickname alias')
+NOT_A_NAME = W('yes no true false none null unknown na self same other spouse mother father child son daughter parent '
+               'guardian friend female male')     # flag and relationship words in a person column
+CONNECTORS = W('of and the de del la las los le van der von du da di dos das y et')
+SELF_PAY = W('self selfpay cash')
+SELF_PAY_WHO, SELF_PAY_PAYS = W('private patient pt'), W('pay payment responsibility resp')
+SELF_PAY_OK = SELF_PAY | SELF_PAY_WHO | SELF_PAY_PAYS | W('guarantor only')
+LABEL_WORDS = W('cpt payment payments report charge charges remit remits era eras ar aging transaction transactions '
+                'detail export billing claims claim denial denials collections production procedure summary ledger')
+FOOTER = 'totals, page and printed-by lines, and lines with only one cell filled'
 FREE_TEXT = 'free text, which can hold names'
 NAME_FIELD = 'a name or person field'
 DATEPART = W('month mo week wk day quarter qtr period')
@@ -114,7 +137,26 @@ UPPER, LOWER = r'A-Z\u00C0-\u00D6\u00D8-\u00DE\u0100-\u024F', r'a-z\u00DF-\u00F6
 PART = r'[%s][%s]+(?:[%s][%s]+)?' % (UPPER, LOWER, UPPER, LOWER)          # Doe, McDoe, DeShawn
 CAP_WORD = r"(?:%s|[%s]'%s)(?:-%s)?" % (PART, UPPER, PART, PART)       # and O'Doe, Doe-Roe
 INITIAL = r'(?:[%s]|Mr|Mrs|Ms|Dr)\.' % UPPER
-NAME_WORD = re.compile(r'[%s]+' % LETTER)
+
+
+def letter_ranges():
+    """Every letter and combining mark in Unicode, as regex ranges: a word is a run of them, in any alphabet."""
+    out, start = [], None
+    for cp in range(sys.maxunicode + 2):
+        ok = cp <= sys.maxunicode and unicodedata.category(chr(cp))[0] in 'LM'
+        if ok and start is None:
+            start = cp
+        elif not ok and start is not None:
+            out.append('\\U%08X-\\U%08X' % (start, cp - 1) if cp - 1 > start else '\\U%08X' % start)
+            start = None
+    return ''.join(out)
+
+
+NAME_WORD = re.compile('[%s]+' % letter_ranges())        # the page uses [\p{L}\p{M}]+
+SHORT_NUMBER = re.compile(r'(^|[^0-9.,$])([0-9]{4,5})(?![0-9]|[.,][0-9])')    # a ZIP code or short account number
+SUMMARY = re.compile(r'^(?:grand[ \t]+totals?|sub-?[ \t]*totals?|totals?(?:[ \t]*$|[ \t]*:|[ \t]+for[ \t])|'
+                     r'(?:report|page)[ \t]+totals?|printed(?:$|[ \t:])|print[ \t]+date|run[ \t]+(?:date|by|on)(?:$|[ \t:])|'
+                     r'page[ \t]+[0-9]+(?:[ \t]+of[ \t]+[0-9]+)?[ \t]*$|end[ \t]+of[ \t]+report)')
 # a capitalized full name: Jane Doe, Doe, Jane, Jane Q. Doe, J. Doe, Dr. Doe
 NAME_RUN = re.compile(r"(^|[^%s'])(?:(?:%s )*%s(?:,? (?:%s )*%s)+|(?:%s )+%s)(?![%s])"
                       % (LETTER, INITIAL, CAP_WORD, INITIAL, CAP_WORD, INITIAL, CAP_WORD, LETTER))
@@ -139,8 +181,8 @@ def classify(header):
     words = [w for w in tl if not w.isdigit()]
     if t & FREETEXT and not (words[-1] in CODE_LAST and t & FREETEXT <= CODED_TEXT):
         return 'drop', FREE_TEXT
-    if 'plan' in t and (t & CARE or not t & PLAN_PAIR):
-        return 'drop', FREE_TEXT                # a bare Plan, or a care or treatment plan
+    if 'plan' in t and (t & CARE or not t & PLAN_PAIR or (words[-1] == 'plan' and t & PAY_PLAN)):
+        return 'drop', FREE_TEXT                # a bare Plan, a care or treatment plan, or a payment plan
     if 'name' in t and t & PERSON:
         return 'drop', NAME_FIELD
     if t & PROVIDER:
@@ -153,6 +195,8 @@ def classify(header):
         return 'code', 'an identifying number'
     if t & AMOUNT:
         return 'keep', 'an amount or count'
+    if t & PAYER and t & OTHER_PERSON:
+        return 'drop', NAME_FIELD               # Insurance Guarantor, Ins Insured: a person, not the payer
     if t & PAYER:
         return 'keep', 'payer or plan details'
     if t & NAME:
@@ -340,38 +384,104 @@ def names_only(header):
     return bool(t & (PAYER | CODE_WORDS)) and t <= PAYER | CODE_WORDS | DESCRIBES
 
 
-def name_source(header):
-    """A column whose words are hidden from columns kept by hand: one that holds names, such as Patient Name, Last
-    Name or a bare Guarantor, and not one that only describes a person, such as Patient Sex or Last Activity."""
-    t = set(tokens(header))
+def name_header(header):
+    """A header for a column of names, such as Patient Name, Last Name, Patient Nm or a bare or numbered Guarantor
+    (Guarantor 2), and not one that only describes a person, such as Patient Sex or Last Activity."""
+    t = {w for w in tokens(header) if not w.isdigit()}
     return (classify(header)[1] == NAME_FIELD and not t & NOT_NAME
-            and bool(t & W('name fname lname') or t <= NAME_SOURCE - W('name fname lname')))
+            and bool(t & NAME_HEAD or (t and t <= NAME_ONLY)))
 
 
-def scrub(cell, counts, amounts=False, names=None, runs=True):
+def key(word):
+    return unicodedata.normalize('NFC', word).lower()
+
+
+def words_of(text):
+    return [key(w) for w in NAME_WORD.findall(text)]
+
+
+def holds_names(cells):
+    """At least half the filled cells hold a word of two or more letters that isn't a flag or a relationship (Y, No,
+    Self, Mother), so a person column of flags or phone numbers isn't taken for names."""
+    named = sum(1 for c in cells if any(len(w) >= 2 and w not in NOT_A_NAME for w in words_of(c[0])))
+    return bool(cells) and 2 * named >= len(cells)
+
+
+def typed(text):
+    """A cell typed by a person: three or more words, one of them all lowercase and not a connector like of or de."""
+    ws = NAME_WORD.findall(text)
+    return len(ws) >= 3 and any(w == w.lower() and w != w.upper() and len(key(w)) >= 2 and key(w) not in CONNECTORS
+                                for w in ws)
+
+
+def safe_label(stem):
+    """Output names keep only words from a short fixed list, so a file name can't carry a patient's name out."""
+    return '-'.join([w.lower() for w in re.findall(r'[A-Za-z]+', stem) if w.lower() in LABEL_WORDS][:3]) or 'export'
+
+
+def summary_row(row):
+    """A total, subtotal, page, printed-by or run-by line, or a line with only one cell filled: not a data row."""
+    filled = [c for c in row if not is_blank(c)]
+    return len(filled) <= 1 or any(SUMMARY.match(c[0].strip().lower()) for c in filled)
+
+
+def self_pay(text, counts):
+    """A self-pay payer cell with more words than self pay (SELF PAY, a guarantor's name) becomes Self pay."""
+    ws = set(words_of(text))
+    if not (ws & SELF_PAY or (ws & SELF_PAY_WHO and ws & SELF_PAY_PAYS)):
+        return text
+    if ws <= SELF_PAY_OK and not re.search(r'[0-9]', text):
+        return text
+    counts['self-pay payer cells with more words than self pay'] = counts.get('self-pay payer cells with more words than self pay', 0) + 1
+    return 'Self pay'
+
+
+def capitals(text, hide):
+    """Every word of two or more letters with a capital in it becomes [name], except a sentence's first word when
+    only its first letter is a capital (Paid as billed)."""
+    out, at, first = [], 0, True
+    for m in NAME_WORD.finditer(text):
+        w = m.group(0)
+        if re.search(r'[.!?\n]', text[at:m.start()]):
+            first = True
+        letters = list(unicodedata.normalize('NFC', w))
+        title = len(letters) and ''.join(letters[1:]) == ''.join(letters[1:]).lower()
+        out.append(text[at:m.start()])
+        out.append(hide() if len(letters) >= 2 and w != w.lower() and not (first and title) else w)
+        at, first = m.end(), False
+    return ''.join(out) + text[at:]
+
+
+def scrub(cell, counts, amounts=False, names=None, runs=True, short=False):
     """A kept cell with any date, phone, email, link or long number inside it replaced. An Excel date cell
-    becomes [date]. A plain amount passes through, and in an amount column so does any number. With names (the
-    lowercased words of the row's patient name columns), each of those words becomes [name], and so does a capitalized
-    full name unless runs is False."""
+    becomes [date]. A plain amount passes through, and in an amount column so does any number. With short (a column
+    kept by hand), numbers of 4 or 5 digits become [number] too. With names (the words of the row's patient name
+    columns), each of those words becomes [name], and unless runs is False so does a capitalized full name and any
+    other word with a capital in it that doesn't open a sentence."""
     text = cell[0]
     if cell[1] is not None:
         counts['dates'] = counts.get('dates', 0) + 1
         return '[date]'
-    if AMOUNT_LIKE.match(text.strip()) or (amounts and NUMBER.match(text.strip())):
+    if not short and (AMOUNT_LIKE.match(text.strip()) or (amounts and NUMBER.match(text.strip()))):
         return text
     for pat, repl, what in INLINE:
         text, n = pat.subn(repl, text)
         if n:
             counts[what] = counts.get(what, 0) + n
+    if short:
+        text, n = SHORT_NUMBER.subn(lambda m: m.group(1) + '[number]', text)
+        if n:
+            counts['numbers of 4 or 5 digits'] = counts.get('numbers of 4 or 5 digits', 0) + n
     if names is not None:
         n = [0]
 
-        def hide(m):
+        def hide(m=None):
             n[0] += 1
             return '[name]'
-        text = NAME_WORD.sub(lambda m: hide(m) if m.group(0).lower() in names else m.group(0), text)
+        text = NAME_WORD.sub(lambda m: hide(m) if key(m.group(0)) in names else m.group(0), text)
         if runs:
             text = NAME_RUN.sub(lambda m: m.group(1) + hide(m), text)
+            text = capitals(text, hide)
         if n[0]:
             counts['names'] = counts.get('names', 0) + n[0]
     return text
@@ -384,7 +494,7 @@ SECOND_DATE = ('a second date. The days column carries the gap, and this year be
 def run(filename, data, overrides=None, seed=None):
     """Returns {output file name: text}. overrides maps a column header to keep, drop, code or year."""
     overrides = overrides or {}
-    stem = re.sub(r'\.(csv|xlsx|txt)$', '', Path(filename).name, flags=re.I)
+    stem = safe_label(re.sub(r'\.(csv|xlsx|txt)$', '', Path(filename).name, flags=re.I))
     if data[:2] == b'PK':
         rows, sheet = read_xlsx(data)
     else:
@@ -401,6 +511,8 @@ def run(filename, data, overrides=None, seed=None):
         headers.append(name if seen[name] == 1 else '%s (%d)' % (name, seen[name]))
     body = [r + [('', None)] * (width - len(r)) for r in rows[h + 1:]]
     body = [r for r in body if not all(is_blank(c) for c in r)]
+    footers = sum(1 for r in body if summary_row(r))
+    body = [r for r in body if not summary_row(r)]
 
     cols = []
     for i, name in enumerate(headers):
@@ -412,16 +524,19 @@ def run(filename, data, overrides=None, seed=None):
                 action, reason = 'year', 'holds dates'
             elif reason in ('not recognized', 'a date part finer than the year'):
                 reason = 'holds dates of an unknown kind, which could be birth dates (set to Year only if not)'
-        if action == 'keep' and len(filled) >= 20:
+        if action == 'keep':
             texts = [c[0] for c in filled if not NUMBER.match(c[0].strip())]
-            if texts and len(set(texts)) > 0.5 * len(texts) and sum(len(x) for x in texts) / len(texts) > 25:
+            if texts and (2 * sum(1 for x in texts if typed(x)) >= len(texts) or
+                          (2 * len(set(texts)) > len(texts) and sum(len(x) for x in texts) > 25 * len(texts))):
                 action, reason = 'drop', FREE_TEXT
         auto = action
         if name in overrides:
             action, reason = overrides[name], 'set by hand'
         cols.append({'i': i, 'name': name, 'action': action, 'reason': reason, 'filled': len(filled),
                      'scan': auto == 'drop' and action == 'keep',
-                     'runs': not (names_only(name) and classify(name)[1] == FREE_TEXT)})
+                     'runs': not (names_only(name) and classify(name)[1] == FREE_TEXT),
+                     'source': name_header(name) and holds_names(filled),
+                     'payer': action == 'keep' and classify(name)[1] == 'payer or plan details'})
 
     if seed is None:
         seed = secrets.randbits(32)                     # the page keeps one per chosen file, so codes hold across changes
@@ -459,10 +574,10 @@ def run(filename, data, overrides=None, seed=None):
 
     inline, missing_days, unreadable = {}, 0, {}
     out_rows = []
-    name_cols = [c['i'] for c in cols if name_source(c['name'])]
+    name_cols = [c['i'] for c in cols if c['source']]
     for idx, r in enumerate(body):
         out = []
-        names = {w.lower() for i in name_cols for w in NAME_WORD.findall(r[i][0]) if len(w) >= 2}
+        names = {w for i in name_cols for w in words_of(r[i][0]) if len(w) >= 2}
         for c in cols:
             cell, a = r[c['i']], c['action']
             if a == 'drop':
@@ -479,7 +594,10 @@ def run(filename, data, overrides=None, seed=None):
                 m = re.match(r'\s*([0-9]+)', v) if cell[1] is None else None
                 v = ('90+' if int(m.group(1)) > 89 else m.group(1)) if m else ''
             else:
-                v = scrub(cell, inline, c['reason'] == 'an amount or count', names if c['scan'] else None, c['runs'])
+                v = scrub(cell, inline, c['reason'] == 'an amount or count', names if c['scan'] else None, c['runs'],
+                          c['scan'])
+                if c['payer']:
+                    v = self_pay(v, inline)
             out.append(v)
         if derived:
             a, b = parse_date(r[svc['i']]), parse_date(r[pay['i']])
@@ -500,7 +618,7 @@ def run(filename, data, overrides=None, seed=None):
     out_headers = [c['name'] for c in cols if c['action'] != 'drop'] + ([derived] if derived else [])
     files = {
         stem + '-deidentified.csv': to_csv([out_headers] + [o for _, _, o in out_rows]),
-        stem + '-deid-record.txt': record(filename, sheet, h, body, cols, derived, missing_days, inline, unreadable),
+        stem + '-deid-record.txt': record(sheet, h, footers, body, cols, derived, missing_days, inline, unreadable),
         stem + '-visit-code-key.csv': to_csv([['column', 'original value', 'visit code']] +
                                              sorted([list(k) for k in key_rows], key=lambda k: (k[0], k[2]))),
     }
@@ -517,13 +635,17 @@ def plural(n, one, many=None):
     return '%s %s' % (format(n, ','), one if n == 1 else (many or one + 's'))
 
 
-def record(filename, sheet, h, body, cols, derived, missing_days, inline, unreadable):
-    has_names = any(name_source(c['name']) for c in cols)
+def record(sheet, h, footers, body, cols, derived, missing_days, inline, unreadable):
+    has_names = any(c['source'] for c in cols)
     L = ['De-identification record', '',
          'Tool: Serious AI de-identifier v%s. It runs on the computer it is opened on, and nothing is uploaded.' % VERSION,
          'Method: HIPAA Safe Harbor, 45 CFR 164.514(b)(2).',
-         'Input: %s%s.' % (Path(filename).name, ', first sheet "%s"' % sheet if sheet else ''),
-         'Rows: %s, under the header row. %s above it left out (report titles).' % (format(len(body), ','), plural(h, 'row')),
+         ('Input: an Excel (.xlsx) file, its first sheet. The file and sheet names are left out of these files, since '
+          'either can hold a patient\'s name.' if sheet is not None else 'Input: a CSV file. Its name is left out of '
+          'these files, since a file name can hold a patient\'s name.'),
+         'Rows: %s, under the header row. %s above it left out (report titles).%s' % (
+             format(len(body), ','), plural(h, 'row'), ' %s under it left out (%s).' % (plural(footers, 'row'), FOOTER)
+             if footers else ''),
          '', 'Column by column']
     for c in cols:
         a, n = c['action'], c['name']
@@ -544,14 +666,17 @@ def record(filename, sheet, h, body, cols, derived, missing_days, inline, unread
             line = line.replace(' (set by hand).', '.').rstrip('.') + '. Set by hand.'
         if c['scan'] and not has_names and not c['runs']:
             line += (' It would drop by default. No name check ran: no patient name column was found, and it names a '
-                     'payer or code, so its capitalized words stay.')
+                     'payer or code, so its capitalized words stay. Numbers of 4 or 5 digits became [number].')
         elif c['scan']:
             line += ' It would drop by default, so it was checked for names. ' + (
-                ('This row\'s patient name became [name] where its letters are A to Z or accented Latin letters up to '
-                 'U+024F. ' if has_names else 'No patient name column was found to check it against. ') +
-                (('So did any capitalized full name. ' if has_names else 'Any capitalized full name in it became [name]. ')
+                ('This row\'s patient name became [name], in any alphabet. ' if has_names
+                 else 'No patient name column was found to check it against. ') +
+                (('So did any capitalized full name and any other word with a capital in it, except the first word of a '
+                  'sentence when only its first letter is a capital. ' if has_names else
+                  'Any capitalized full name in it became [name], and so did any other word with a capital in it, '
+                  'except the first word of a sentence when only its first letter is a capital. ')
                  if c['runs'] else 'It names a payer or code, so its other capitalized words stay. ')
-                + 'Other names can remain.')
+                + 'Numbers of 4 or 5 digits became [number]. Other names can remain.')
         L.append('- %s: %s' % (n, line))
     if derived:
         L.append('- %s: added, worked out before the dates were cut%s. Only the service year sits beside it, so the '
@@ -572,7 +697,11 @@ def record(filename, sheet, h, body, cols, derived, missing_days, inline, unread
     years = [c['name'] for c in cols if c['action'] == 'year']
     L += ['', 'The 18 Safe Harbor identifiers',
           '1. Names: ' + note([c['name'] for c in cols if c['action'] == 'drop' and c['reason'] == NAME_FIELD],
-                              'no name column found.') + ' Kept provider and payer names are not the patient\'s.',
+                              'no name column found.')
+          + (' A kept payer cell that says self pay and holds more words (a guarantor\'s name, say) became Self pay.'
+             if any(c['payer'] for c in cols) else '')
+          + (' Any other name typed into a kept payer or provider column stays, so read those columns before sending.'
+             if any(c['payer'] or c['reason'] == 'provider details, not the patient' for c in kept) else ''),
           '2. Addresses, cities and ZIP codes: ' + note(by('address addr street city zip zipcode postal'), 'none found.'),
           '3. Dates: ' + ('cut to the year in %s.' % ', '.join(years) if years else 'no date column found.')
           + (' Dropped beside the days column: %s.' % ', '.join(c['name'] for c in cols if c['reason'] == SECOND_DATE)

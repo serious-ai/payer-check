@@ -130,7 +130,7 @@ ul.plain li{margin:0 0 10px}
 <div class="num">1</div>
 <div>
 <h3>Choose the report</h3>
-<p>A CSV or Excel (.xlsx) export straight from your billing system, as is. Title rows above the column headers are fine. For an Excel file, the first sheet is read.</p>
+<p>A CSV or Excel (.xlsx) export straight from your billing system, as is. Title rows above the column headers are fine, and so are total and footer lines below the data, which are left out. For an Excel file, the first sheet is read. The saved files are named from a short list of report words (like cpt-payment-report), never from your file's name, which could hold a patient's name.</p>
 <div class="row">
 <label class="pick btn" for="report-file">Choose the report</label><input id="report-file" type="file" accept=".csv,.xlsx,.txt,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet">
 </div>
@@ -172,12 +172,13 @@ ul.plain li{margin:0 0 10px}
 <p class="eyebrow">What it does</p>
 <h2>Safe Harbor, column by column</h2>
 <ul class="plain">
+<li><b>Total, page and printed-by lines</b> below the data are left out, and so is any line with only one cell filled. The record counts them.</li>
 <li><b>Account, encounter, claim and member numbers</b> become random codes. A code isn't made from anything about the patient, and the same number always gets the same code, so lines from one visit stay together.</li>
 <li><b>Every date</b> becomes its year. When a report has a service date and a payment date, the days between them are worked out first and added as a column.</li>
-<li><b>Names, addresses, phone numbers and birth dates</b> are dropped. Ages over 89 show as 90+.</li>
-<li><b>Free text</b> is dropped: notes, comments, memos, messages, summaries, reasons, descriptions and remarks, whoever's column they sit in (Provider Comments, Insurance Notes and CPT Description too), and a bare Plan column, which can be a care plan. Insurance Plan, Plan Name and Primary Plan stay, and so does a column of reason or remark codes, like Reason Code.</li>
-<li><b>Amounts, codes, payer and provider names</b> stay. Any date, phone number, email or long number typed inside them is replaced. A name typed inside them isn't, so check a payer or provider column that might hold a patient's name before sending.</li>
-<li><b>Columns it doesn't recognize</b> are dropped too, and the record names every dropped column. If you keep one of them by hand, it's checked for names. When the file has a patient name column, each word of it becomes [name] in that row, for names in the letters A to Z and accented Latin letters (not, for example, Vietnamese tone marks or Cyrillic). A capitalized full name (Jane Doe, J. Doe, Dr. Doe) becomes [name] too, except in a column named for a payer or a code and its description, like Payer Desc. The record says which checks ran and counts what was replaced. Any other name, such as a single name or one in lowercase or capitals, can still get through, so read the column before sending it.</li>
+<li><b>Names, addresses, phone numbers and birth dates</b> are dropped, and so is another person named beside a payer word, like Insurance Guarantor or Ins Insured. Ages over 89 show as 90+.</li>
+<li><b>Free text</b> is dropped: notes, comments, memos, messages, summaries, reasons, descriptions, remarks, responses, actions and info, whoever's column they sit in (Provider Comments, Insurance Notes, CPT Description and Payer Response too), a bare Plan column, which can be a care plan, and a payment plan. Insurance Plan, Plan Name and Primary Plan stay, and so does a column of reason or remark codes, like Reason Code. A column whose cells read as typed sentences drops too, however short the report.</li>
+<li><b>Amounts, codes, payer and provider names</b> stay. Any date, phone number, email or long number typed inside them is replaced. A payer cell that says self pay and holds more words, like a guarantor's name, becomes Self pay. Any other name typed into a payer or provider column isn't caught, so check a payer or provider column that might hold a patient's name before sending.</li>
+<li><b>Columns it doesn't recognize</b> are dropped too, and the record names every dropped column. If you keep one of them by hand, numbers of 4 or 5 digits in it (a ZIP code, a short account number) become [number], and it's checked for names. When the file has a column of names (the patient's, or a guarantor's or relative's), each word of that row's names becomes [name], in any alphabet. A capitalized full name (Jane Doe, J. Doe, Dr. Doe) becomes [name] too, and so does any other word with a capital in it, except the first word of a sentence when only its first letter is a capital. A column named for a payer or a code and its description, like Payer Desc, keeps its capitalized words. The record says which checks ran and counts what was replaced. A name in lowercase, a single name that opens a sentence, or a name in a script without capitals can still get through, so read the column before sending it.</li>
 </ul>
 <p>No AI runs here, only plain rules anyone can read in this page's code. One part stays with you: before sending, make sure nobody at the practice knows of a way the remaining details (a rare procedure, a very small payer) could point to a particular patient.</p>
 </div>
@@ -187,16 +188,16 @@ ul.plain li{margin:0 0 10px}
 <footer>
 <div class="wrap">
 <p><b>Built by Chris Duff, M.D., at Serious AI Partners.</b> Questions? Reply to the email this link came in, or ask the person who forwarded it.</p>
-<p>De-identifier v0.2. Free to use. Code under the Apache License 2.0, text under Creative Commons Attribution 4.0.</p>
+<p>De-identifier v0.3. Free to use. Code under the Apache License 2.0, text under Creative Commons Attribution 4.0.</p>
 </div>
 </footer>
 
 <script>
-/* De-identifier v0.2. Line for line with deidentify.py. tests/test_deidentify.py runs both on the same files and
+/* De-identifier v0.3. Line for line with deidentify.py. tests/test_deidentify.py runs both on the same files and
    requires byte-identical output, and fails the build on any network request from this page. */
 (function () {
   'use strict';
-  var VERSION = '0.2.0';
+  var VERSION = '0.3.0';
 
   /* ---------- header words ---------- */
   function W(s) { var o = Object.create(null); s.split(' ').forEach(function (w) { o[w] = 1; }); return o; }
@@ -224,20 +225,34 @@ ul.plain li{margin:0 0 10px}
     'writeoff wo total units unit qty quantity resp responsibility days count cnt rvu rate expected variance');
   var PAYER = W('payer payor insurance ins carrier plan fin financial class product network contract lob');
   var NAME = W('name patient pt guarantor insured responsible party first last middle mi fname lname relative spouse ' +
-    'mother father employer emergency contact kin');
-  var PERSON = W('patient pt guarantor insured subscriber responsible party relative spouse mother father emergency contact kin');
+    'mother father employer emergency contact kin holder policyholder');
+  var PERSON = W('patient pt guarantor insured subscriber responsible party relative spouse mother father emergency contact kin ' +
+    'holder policyholder');
+  var OTHER_PERSON = W('guarantor insured subscriber holder policyholder responsible relative spouse mother father emergency ' +
+    'contact kin');   /* beside a payer word, a person other than the patient: Insurance Guarantor */
   var FREETEXT = W('note notes nte comment comments cmt cmts cmnt memo memos message messages msg text narrative reason ' +
     'reasons rsn desc descr descrip description descriptions remark remarks rmk explanation explain instruction ' +
-    'instructions complaint summary');
+    'instructions complaint summary response responses action actions info information');
   var CODED_TEXT = W('reason reasons rsn remark remarks rmk');   /* Reason Code, Remark Codes, Adj Reason Cd hold codes */
   var CODE_LAST = W('code codes cd');
   var DESCRIBES = W('desc descr descrip description descriptions');
   var CODE_WORDS = W('cpt hcpcs proc procedure icd dx diagnosis diag drg ndc rev revenue mod modifier modifiers carc rarc sv it ' +
     'item service svc code codes tos pos');
   var NAME_SOURCE = W('name patient pt guarantor insured responsible party first last middle mi fname lname relative spouse ' +
-    'mother father emergency contact kin subscriber');   /* the patient's name, and family or household names */
-  var CARE = W('care treatment therapy');
+    'mother father emergency contact kin holder policyholder subscriber');   /* the patient's name, and family or household names */
+  var CARE = W('care treatment therapy behavioral mental');
+  var PAY_PLAN = W('payment pay pmt');   /* Payment Plan, Pay Plan: an arrangement with the patient */
   var NOT_NAME = W('type status class category kind relationship rel');
+  var NAME_HEAD = W('name fname lname nm surname');
+  var NAME_ONLY = W(Object.keys(NAME_SOURCE).join(' ') + ' nm surname full given family maiden preferred legal nickname alias');
+  var NOT_A_NAME = W('yes no true false none null unknown na self same other spouse mother father child son daughter parent ' +
+    'guardian friend female male');   /* flag and relationship words in a person column */
+  var CONNECTORS = W('of and the de del la las los le van der von du da di dos das y et');
+  var SELF_PAY = W('self selfpay cash'), SELF_PAY_WHO = W('private patient pt'), SELF_PAY_PAYS = W('pay payment responsibility resp');
+  var SELF_PAY_OK = W('self selfpay cash private patient pt pay payment responsibility resp guarantor only');
+  var LABEL_WORDS = W('cpt payment payments report charge charges remit remits era eras ar aging transaction transactions ' +
+    'detail export billing claims claim denial denials collections production procedure summary ledger');
+  var FOOTER = 'totals, page and printed-by lines, and lines with only one cell filled';
   var PLAN_PAIR = Object.create(null);
   [PAYER, AMOUNT, ID, ID_SUFFIX, W('name code codes type health benefit benefits primary secondary tertiary')].forEach(function (set) {
     Object.keys(set).forEach(function (w) { if (w !== 'plan') PLAN_PAIR[w] = 1; });
@@ -272,7 +287,9 @@ ul.plain li{margin:0 0 10px}
   var PART = '[' + UPPER + '][' + LOWER + ']+(?:[' + UPPER + '][' + LOWER + ']+)?';           /* Doe, McDoe, DeShawn */
   var CAP_WORD = '(?:' + PART + '|[' + UPPER + ']\'' + PART + ')(?:-' + PART + ')?';       /* and O'Doe, Doe-Roe */
   var INITIAL = '(?:[' + UPPER + ']|Mr|Mrs|Ms|Dr)\\.';
-  var NAME_WORD = new RegExp('[' + LETTER + ']+', 'g');
+  var NAME_WORD = /[\p{L}\p{M}]+/gu;   /* a word in any alphabet; the script builds the same class from Unicode's tables */
+  var SHORT_NUMBER = /(^|[^0-9.,$])([0-9]{4,5})(?![0-9]|[.,][0-9])/g;   /* a ZIP code or short account number */
+  var SUMMARY = /^(?:grand[ \t]+totals?|sub-?[ \t]*totals?|totals?(?:[ \t]*$|[ \t]*:|[ \t]+for[ \t])|(?:report|page)[ \t]+totals?|printed(?:$|[ \t:])|print[ \t]+date|run[ \t]+(?:date|by|on)(?:$|[ \t:])|page[ \t]+[0-9]+(?:[ \t]+of[ \t]+[0-9]+)?[ \t]*$|end[ \t]+of[ \t]+report)/;
   /* a capitalized full name: Jane Doe, Doe, Jane, Jane Q. Doe, J. Doe, Dr. Doe */
   var NAME_RUN = new RegExp('(^|[^' + LETTER + '\'])(?:(?:' + INITIAL + ' )*' + CAP_WORD + '(?:,? (?:' + INITIAL + ' )*' + CAP_WORD +
     ')+|(?:' + INITIAL + ' )+' + CAP_WORD + ')(?![' + LETTER + '])', 'g');
@@ -288,7 +305,8 @@ ul.plain li{margin:0 0 10px}
     /* free text and patient names before provider and payer: Provider Comments is free text, Patient Payer Name a name */
     var words = t.filter(function (w) { return !/^[0-9]+$/.test(w); }), ft = hits(t, FREETEXT);
     if (ft.length && !(CODE_LAST[words[words.length - 1]] && hits(ft, CODED_TEXT).length === ft.length)) return ['drop', FREE_TEXT];
-    if (t.indexOf('plan') >= 0 && (hits(t, CARE).length || !hits(t, PLAN_PAIR).length)) return ['drop', FREE_TEXT];   /* a bare Plan, or a care or treatment plan */
+    if (t.indexOf('plan') >= 0 && (hits(t, CARE).length || !hits(t, PLAN_PAIR).length || (words[words.length - 1] === 'plan' && hits(t, PAY_PLAN).length)))
+      return ['drop', FREE_TEXT];   /* a bare Plan, a care or treatment plan, or a payment plan */
     if (t.indexOf('name') >= 0 && hits(t, PERSON).length) return ['drop', NAME_FIELD];
     if (hits(t, PROVIDER).length) return ['keep', PROVIDER_REASON];
     if (t.indexOf('name') >= 0 && hits(t, NAME_KEEP).length) return ['keep', 'a code or description'];
@@ -296,6 +314,7 @@ ul.plain li{margin:0 0 10px}
     if ((hits(t, ID_SUFFIX).length && !hits(t, ID_SUFFIX_EXCEPT).length) || (hits(t, ID).length && !hits(t, ID_EXCEPT).length && !hits(t, AMOUNT).length))
       return ['code', 'an identifying number'];
     if (hits(t, AMOUNT).length) return ['keep', 'an amount or count'];
+    if (hits(t, PAYER).length && hits(t, OTHER_PERSON).length) return ['drop', NAME_FIELD];   /* Insurance Guarantor, Ins Insured: a person, not the payer */
     if (hits(t, PAYER).length) return ['keep', 'payer or plan details'];
     if (hits(t, NAME).length) return ['drop', NAME_FIELD];
     if (hits(t, DATEPART).length) return ['drop', 'a date part finer than the year'];
@@ -481,26 +500,78 @@ ul.plain li{margin:0 0 10px}
     var t = tokens(header).filter(function (w) { return !/^[0-9]+$/.test(w); });
     return t.some(function (w) { return PAYER[w] || CODE_WORDS[w]; }) && t.every(function (w) { return PAYER[w] || CODE_WORDS[w] || DESCRIBES[w]; });
   }
-  /* A column whose words are hidden from columns kept by hand: one that holds names, such as Patient Name, Last
-     Name or a bare Guarantor, and not one that only describes a person, such as Patient Sex or Last Activity. */
-  function nameSource(header) {
-    var t = tokens(header), nm = W('name fname lname');
+  /* A header for a column of names, such as Patient Name, Last Name, Patient Nm or a bare or numbered Guarantor
+     (Guarantor 2), and not one that only describes a person, such as Patient Sex or Last Activity. */
+  function nameHeader(header) {
+    var t = tokens(header).filter(function (w) { return !/^[0-9]+$/.test(w); });
     return classify(header)[1] === NAME_FIELD && !hits(t, NOT_NAME).length &&
-      (hits(t, nm).length > 0 || t.every(function (w) { return NAME_SOURCE[w] && !nm[w]; }));
+      (hits(t, NAME_HEAD).length > 0 || (t.length > 0 && t.every(function (w) { return NAME_ONLY[w]; })));
   }
-  function scrub(cell, counts, amounts, names, runs) {
+  function key(w) { return w.normalize('NFC').toLowerCase(); }
+  function wordsOf(text) { return (text.match(NAME_WORD) || []).map(key); }
+  /* At least half the filled cells hold a word of two or more letters that isn't a flag or a relationship (Y, No,
+     Self, Mother), so a person column of flags or phone numbers isn't taken for names. */
+  function holdsNames(cells) {
+    var named = cells.filter(function (c) { return wordsOf(c[0]).some(function (w) { return len(w) >= 2 && !NOT_A_NAME[w]; }); }).length;
+    return cells.length > 0 && 2 * named >= cells.length;
+  }
+  /* A cell typed by a person: three or more words, one of them all lowercase and not a connector like of or de. */
+  function typed(text) {
+    var ws = text.match(NAME_WORD) || [];
+    return ws.length >= 3 && ws.some(function (w) { return w === w.toLowerCase() && w !== w.toUpperCase() && len(key(w)) >= 2 && !CONNECTORS[key(w)]; });
+  }
+  /* Output names keep only words from a short fixed list, so a file name can't carry a patient's name out. */
+  function safeLabel(stem) {
+    return (stem.match(/[A-Za-z]+/g) || []).map(function (w) { return w.toLowerCase(); }).filter(function (w) { return LABEL_WORDS[w]; }).slice(0, 3).join('-') || 'export';
+  }
+  /* A total, subtotal, page, printed-by or run-by line, or a line with only one cell filled: not a data row. */
+  function summaryRow(row) {
+    var filled = row.filter(function (c) { return !isBlank(c); });
+    return filled.length <= 1 || filled.some(function (c) { return SUMMARY.test(c[0].trim().toLowerCase()); });
+  }
+  /* A self-pay payer cell with more words than self pay (SELF PAY, a guarantor's name) becomes Self pay. */
+  function selfPay(text, counts) {
+    var ws = wordsOf(text);
+    if (!(hits(ws, SELF_PAY).length || (hits(ws, SELF_PAY_WHO).length && hits(ws, SELF_PAY_PAYS).length))) return text;
+    if (ws.every(function (w) { return SELF_PAY_OK[w]; }) && !/[0-9]/.test(text)) return text;
+    var k = 'self-pay payer cells with more words than self pay';
+    counts[k] = (counts[k] || 0) + 1;
+    return 'Self pay';
+  }
+  /* Every word of two or more letters with a capital in it becomes [name], except a sentence's first word when
+     only its first letter is a capital (Paid as billed). */
+  function capitals(text, hide) {
+    var at = 0, first = true;
+    return text.replace(NAME_WORD, function (w, offset) {
+      if (/[.!?\n]/.test(text.slice(at, offset))) first = true;
+      var letters = Array.from(w.normalize('NFC')), rest = letters.slice(1).join('');
+      var title = letters.length > 0 && rest === rest.toLowerCase();
+      var out = letters.length >= 2 && w !== w.toLowerCase() && !(first && title) ? hide() : w;
+      at = offset + w.length; first = false;
+      return out;
+    });
+  }
+  function scrub(cell, counts, amounts, names, runs, short) {
     var text = cell[0];
     if (cell[1] !== null) { counts.dates = (counts.dates || 0) + 1; return '[date]'; }
-    if (AMOUNT_LIKE.test(text.trim()) || (amounts && NUMBER.test(text.trim()))) return text;
+    if (!short && (AMOUNT_LIKE.test(text.trim()) || (amounts && NUMBER.test(text.trim())))) return text;
     INLINE.forEach(function (p) {
       var n = 0;
       text = text.replace(p[0], function () { n++; return p[1]; });
       if (n) counts[p[2]] = (counts[p[2]] || 0) + n;
     });
+    if (short) {
+      var s = 0;
+      text = text.replace(SHORT_NUMBER, function (m, before) { s++; return before + '[number]'; });
+      if (s) counts['numbers of 4 or 5 digits'] = (counts['numbers of 4 or 5 digits'] || 0) + s;
+    }
     if (names) {
-      var k = 0;
-      text = text.replace(NAME_WORD, function (w) { if (names[w.toLowerCase()]) { k++; return '[name]'; } return w; });
-      if (runs) text = text.replace(NAME_RUN, function (m, before) { k++; return before + '[name]'; });
+      var k = 0, hide = function () { k++; return '[name]'; };
+      text = text.replace(NAME_WORD, function (w) { return names[key(w)] ? hide() : w; });
+      if (runs) {
+        text = text.replace(NAME_RUN, function (m, before) { k++; return before + '[name]'; });
+        text = capitals(text, hide);
+      }
       if (k) counts.names = (counts.names || 0) + k;
     }
     return text;
@@ -511,7 +582,7 @@ ul.plain li{margin:0 0 10px}
 
   function run(filename, u8, overrides, seed) {
     overrides = overrides || {};
-    var base = filename.split(/[\\/]/).pop(), stem = base.replace(/\.(csv|xlsx|txt)$/i, '');
+    var base = filename.split(/[\\/]/).pop(), stem = safeLabel(base.replace(/\.(csv|xlsx|txt)$/i, ''));
     var read = Promise.resolve().then(function () { return u8[0] === 0x50 && u8[1] === 0x4B ? readXlsx(u8) : { rows: readCsv(u8), sheet: null }; });
     return read.then(function (got) {
       var rows = got.rows, sheet = got.sheet;
@@ -526,6 +597,8 @@ ul.plain li{margin:0 0 10px}
       }
       var body = rows.slice(h + 1).map(function (r) { r = r.slice(); while (r.length < width) r.push(['', null]); return r; })
         .filter(function (r) { return !r.every(isBlank); });
+      var footers = body.filter(summaryRow).length;
+      body = body.filter(function (r) { return !summaryRow(r); });
 
       var cols = headers.map(function (name, i) {
         var cl = classify(name), action = cl[0], reason = cl[1];
@@ -535,16 +608,17 @@ ul.plain li{margin:0 0 10px}
           if (action === 'keep') { action = 'year'; reason = 'holds dates'; }
           else if (reason === 'not recognized' || reason === 'a date part finer than the year') reason = 'holds dates of an unknown kind, which could be birth dates (set to Year only if not)';
         }
-        if (action === 'keep' && filled.length >= 20) {
+        if (action === 'keep') {
           var texts = filled.map(function (c) { return c[0]; }).filter(function (v) { return !NUMBER.test(v.trim()); });
-          if (texts.length && uniq(texts).length > 0.5 * texts.length && texts.reduce(function (s, x) { return s + len(x); }, 0) / texts.length > 25) {
+          if (texts.length && (2 * texts.filter(typed).length >= texts.length ||
+              (2 * uniq(texts).length > texts.length && texts.reduce(function (s, x) { return s + len(x); }, 0) > 25 * texts.length))) {
             action = 'drop'; reason = FREE_TEXT;
           }
         }
         var auto = action;
         if (Object.prototype.hasOwnProperty.call(overrides, name)) { action = overrides[name]; reason = 'set by hand'; }
         var first = filled.length ? filled[0] : null;
-        return { i: i, name: name, action: action, auto: auto, reason: reason, filled: filled.length, scan: auto === 'drop' && action === 'keep', runs: !(namesOnly(name) && classify(name)[1] === FREE_TEXT), example: !first ? '' : first[1] !== null ? new Date(first[1] * 864e5).toISOString().slice(0, 10) : first[0] };
+        return { i: i, name: name, action: action, auto: auto, reason: reason, filled: filled.length, scan: auto === 'drop' && action === 'keep', runs: !(namesOnly(name) && classify(name)[1] === FREE_TEXT), source: nameHeader(name) && holdsNames(filled), payer: action === 'keep' && classify(name)[1] === 'payer or plan details', example: !first ? '' : first[1] !== null ? new Date(first[1] * 864e5).toISOString().slice(0, 10) : first[0] };
       });
 
       if (seed === undefined || seed === null) seed = randomSeed();   /* the page keeps one per chosen file, so codes hold across changes */
@@ -570,10 +644,10 @@ ul.plain li{margin:0 0 10px}
 
       var inline = {}, missingDays = 0, unreadable = {}, outRows = [];
       var firstCode = cols.filter(function (c) { return c.action === 'code'; })[0] || null;
-      var nameCols = cols.filter(function (c) { return nameSource(c.name); }).map(function (c) { return c.i; });
+      var nameCols = cols.filter(function (c) { return c.source; }).map(function (c) { return c.i; });
       body.forEach(function (r, idx) {
         var out = [], names = Object.create(null);
-        nameCols.forEach(function (i) { (r[i][0].match(NAME_WORD) || []).forEach(function (w) { if (w.length >= 2) names[w.toLowerCase()] = 1; }); });
+        nameCols.forEach(function (i) { wordsOf(r[i][0]).forEach(function (w) { if (len(w) >= 2) names[w] = 1; }); });
         cols.forEach(function (c) {
           var cell = r[c.i], a = c.action, v = cell[0];
           if (a === 'drop') return;
@@ -585,7 +659,10 @@ ul.plain li{margin:0 0 10px}
           } else if (a === 'age') {
             var m = cell[1] === null ? /^\s*([0-9]+)/.exec(v) : null;
             v = m ? (parseInt(m[1], 10) > 89 ? '90+' : m[1]) : '';
-          } else v = scrub(cell, inline, c.reason === 'an amount or count', c.scan ? names : null, c.runs);
+          } else {
+            v = scrub(cell, inline, c.reason === 'an amount or count', c.scan ? names : null, c.runs, c.scan);
+            if (c.payer) v = selfPay(v, inline);
+          }
           out.push(v);
         });
         if (derived) {
@@ -602,7 +679,7 @@ ul.plain li{margin:0 0 10px}
       keyRows.sort(function (x, y) { return x[0] < y[0] ? -1 : x[0] > y[0] ? 1 : x[2] < y[2] ? -1 : x[2] > y[2] ? 1 : 0; });
       var files = {};
       files[stem + '-deidentified.csv'] = toCsv([outHeaders].concat(outRows.map(function (o) { return o[2]; })));
-      files[stem + '-deid-record.txt'] = record(base, sheet, h, body, cols, derived, missingDays, inline, unreadable);
+      files[stem + '-deid-record.txt'] = record(sheet, h, footers, body, cols, derived, missingDays, inline, unreadable);
       files[stem + '-visit-code-key.csv'] = toCsv([['column', 'original value', 'visit code']].concat(keyRows));
       return { files: files, cols: cols, rows: body.length };
     });
@@ -616,13 +693,15 @@ ul.plain li{margin:0 0 10px}
   }
   function plural(n, one, many) { return fmt(n) + ' ' + (n === 1 ? one : (many || one + 's')); }
 
-  function record(base, sheet, h, body, cols, derived, missingDays, inline, unreadable) {
-    var hasNames = cols.some(function (c) { return nameSource(c.name); });
+  function record(sheet, h, footers, body, cols, derived, missingDays, inline, unreadable) {
+    var hasNames = cols.some(function (c) { return c.source; });
     var L = ['De-identification record', '',
       'Tool: Serious AI de-identifier v' + VERSION + '. It runs on the computer it is opened on, and nothing is uploaded.',
       'Method: HIPAA Safe Harbor, 45 CFR 164.514(b)(2).',
-      'Input: ' + base + (sheet ? ', first sheet "' + sheet + '"' : '') + '.',
-      'Rows: ' + fmt(body.length) + ', under the header row. ' + plural(h, 'row') + ' above it left out (report titles).',
+      sheet !== null ? 'Input: an Excel (.xlsx) file, its first sheet. The file and sheet names are left out of these files, since ' +
+        'either can hold a patient\'s name.' : 'Input: a CSV file. Its name is left out of these files, since a file name can hold a patient\'s name.',
+      'Rows: ' + fmt(body.length) + ', under the header row. ' + plural(h, 'row') + ' above it left out (report titles).' +
+        (footers ? ' ' + plural(footers, 'row') + ' under it left out (' + FOOTER + ').' : ''),
       '', 'Column by column'];
     cols.forEach(function (c) {
       var a = c.action, n = c.name, line;
@@ -636,12 +715,13 @@ ul.plain li{margin:0 0 10px}
       else line = 'dropped (' + c.reason + ').';
       if (c.reason === 'set by hand') line = line.replace(' (set by hand).', '.').replace(/\.+$/, '') + '. Set by hand.';
       if (c.scan && !hasNames && !c.runs) line += ' It would drop by default. No name check ran: no patient name column was found, and it names a ' +
-        'payer or code, so its capitalized words stay.';
+        'payer or code, so its capitalized words stay. Numbers of 4 or 5 digits became [number].';
       else if (c.scan) line += ' It would drop by default, so it was checked for names. ' +
-        (hasNames ? 'This row\'s patient name became [name] where its letters are A to Z or accented Latin letters up to U+024F. '
-          : 'No patient name column was found to check it against. ') +
-        (c.runs ? (hasNames ? 'So did any capitalized full name. ' : 'Any capitalized full name in it became [name]. ')
-          : 'It names a payer or code, so its other capitalized words stay. ') + 'Other names can remain.';
+        (hasNames ? 'This row\'s patient name became [name], in any alphabet. ' : 'No patient name column was found to check it against. ') +
+        (c.runs ? (hasNames ? 'So did any capitalized full name and any other word with a capital in it, except the first word of a ' +
+            'sentence when only its first letter is a capital. ' : 'Any capitalized full name in it became [name], and so did any other word ' +
+            'with a capital in it, except the first word of a sentence when only its first letter is a capital. ')
+          : 'It names a payer or code, so its other capitalized words stay. ') + 'Numbers of 4 or 5 digits became [number]. Other names can remain.';
       L.push('- ' + n + ': ' + line);
     });
     if (derived) L.push('- ' + derived + ': added, worked out before the dates were cut' + (missingDays ? ', left blank on ' + plural(missingDays, 'row') + ' missing a date' : '') + '. Only the service year sits beside it, so the ' +
@@ -659,7 +739,9 @@ ul.plain li{margin:0 0 10px}
     var years = cols.filter(function (c) { return c.action === 'year'; }).map(function (c) { return c.name; });
     var births = by('dob birth birthdate bday');
     L.push('', 'The 18 Safe Harbor identifiers',
-      '1. Names: ' + note(cols.filter(function (c) { return c.action === 'drop' && c.reason === NAME_FIELD; }).map(function (c) { return c.name; }), 'no name column found.') + ' Kept provider and payer names are not the patient\'s.',
+      '1. Names: ' + note(cols.filter(function (c) { return c.action === 'drop' && c.reason === NAME_FIELD; }).map(function (c) { return c.name; }), 'no name column found.') +
+        (cols.some(function (c) { return c.payer; }) ? ' A kept payer cell that says self pay and holds more words (a guarantor\'s name, say) became Self pay.' : '') +
+        (kept.some(function (c) { return c.payer || c.reason === PROVIDER_REASON; }) ? ' Any other name typed into a kept payer or provider column stays, so read those columns before sending.' : ''),
       '2. Addresses, cities and ZIP codes: ' + note(by('address addr street city zip zipcode postal'), 'none found.'),
       '3. Dates: ' + (years.length ? 'cut to the year in ' + years.join(', ') + '.' : 'no date column found.') +
         (derived ? ' Dropped beside the days column: ' + cols.filter(function (c) { return c.reason === SECOND_DATE; }).map(function (c) { return c.name; }).join(', ') + '.' : '') +

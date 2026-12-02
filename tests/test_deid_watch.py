@@ -171,3 +171,95 @@ def test_a_day_first_file_name_does_not_stop_the_run(box):
     assert res[0] is True
     report = next(p for p in box['outbox'].iterdir() if p.name.endswith('-leak-check.txt')).read_text()
     assert 'Report period: unknown months' in report
+
+
+# ---------- leak paths filed December 2, 2026 (issues 16, 18, 21 and 22). Every name and row is made up. ----------
+def nextgen_messy():
+    """NextGen's exact header, mixed-case payer and provider names, a self-pay row whose payer cell names a made-up
+    guarantor, a grand total, and a printed-by footer that names a made-up person under the payer column. Sample data."""
+    lines = ['Enc#,Payer Name,DOS,CPT,Billed Amt,Aprv Amt,Alwd Amt,Tran Dt,Pay Amt,Source,Sv It Desc,Unit Price,Fin Class,Enc Referring']
+    for n in range(30):
+        payer = ['Sample Health of Texas', 'SAMPLE PLAN B', '"SELF PAY, QUELLWRIGHT ZORVIA"', 'Sample Plan Part B'][n % 4]
+        lines.append('%d,%s,%02d/%02d/2026,9921%d,225.00,130.10,130.10,%02d/%02d/2026,130.10,ERA,OFFICE O/P EST MOD 30 MIN,'
+                     '225.00,%s,%s' % (5500000 + n * 11, payer, n % 12 + 1, n % 27 + 1, n % 5, n % 12 + 1, n % 27 + 2,
+                                       'Self Pay' if n % 4 == 2 else 'Commercial', ['"Sample Provider, MD"', 'SAMPLE PROVIDER TWO PA'][n % 2]))
+    lines += ['', ',Grand Total,,,6750.00,,,,3903.00,,,,,', ',Printed by SAMPLE USER for TAVISHOLT AMBREL,,,,,,,,,,,,']
+    return ('\r\n'.join(lines) + '\r\n').encode()
+
+
+def test_a_messy_nextgen_report_passes_and_releases_no_name(box):
+    box['gate'].write_text('armed\n')
+    drop(box, name='QUELLWRIGHT ZORVIA cpt payment report 11-21-2025 to 11-20-2026.csv', data=nextgen_messy())
+    (res,) = dw.run_once(box, seed=3)
+    released = ''.join(p.read_text() for p in box['outbox'].iterdir())
+    assert res[0] is True, released
+    assert not re.search('QUELLWRIGHT|ZORVIA|TAVISHOLT|AMBREL|SAMPLE USER', released, re.I)
+    assert 'Grand Total' not in released
+    copy = next(p for p in box['outbox'].iterdir() if p.name.endswith('-deidentified.csv')).read_text()
+    head = copy.splitlines()[0].split(',')
+    assert head == ['Enc#', 'Payer Name', 'DOS', 'CPT', 'Billed Amt', 'Aprv Amt', 'Alwd Amt', 'Pay Amt', 'Source', 'Unit Price',
+                    'Fin Class', 'Enc Referring', 'Days from DOS to Tran Dt']
+    assert 'Sample Health of Texas' in copy and 'Sample Plan Part B' in copy and 'Self pay' in copy and 'Sample Provider, MD' in copy
+    report = next(p for p in box['outbox'].iterdir() if p.name.endswith('-leak-check.txt')).read_text()
+    assert 'totals and footer lines left out 2' in report
+
+
+def test_a_name_left_in_a_self_pay_payer_cell_is_caught(monkeypatch):
+    data = nextgen_messy()
+    monkeypatch.setattr(di, 'self_pay', lambda text, counts: text)
+    deid = next(v for k, v in di.run('x.csv', data, None, 7).items() if k.endswith('-deidentified.csv'))
+    ok, lines = dw.leak_check('x.csv', data, deid)
+    assert not ok and any('self-pay' in l for l in failed(lines)), failed(lines)
+
+
+def test_a_person_header_beside_a_payer_word_is_caught(monkeypatch):
+    data = b'Enc#,Insurance Guarantor,Pay Amt\n' + b''.join(b'%d,SAMPLE GUARANTOR %d,10.00\n' % (100 + n, n) for n in range(25))
+    deid = next(v for k, v in di.run('x.csv', data, {'Insurance Guarantor': 'keep'}, 7).items() if k.endswith('-deidentified.csv'))
+    monkeypatch.setattr(di, 'scrub', lambda cell, *args, **kwargs: cell[0])
+    ok, lines = dw.leak_check('x.csv', data, deid)
+    assert not ok and any('headers' in l for l in failed(lines)), failed(lines)
+
+
+def test_footer_text_kept_in_the_copy_is_caught(monkeypatch):
+    data = nextgen_messy()
+    monkeypatch.setattr(di, 'summary_row', lambda row: False)
+    deid = next(v for k, v in di.run('x.csv', data, None, 7).items() if k.endswith('-deidentified.csv'))
+    monkeypatch.undo()
+    ok, lines = dw.leak_check('x.csv', data, deid)
+    assert not ok and any('rows' in l for l in failed(lines)) and any('reappear' in l for l in failed(lines)), failed(lines)
+
+
+def test_a_file_name_or_sheet_name_in_the_outputs_is_caught(monkeypatch):
+    real = di.run
+
+    def leaky(name, data, overrides=None, seed=None):
+        files = real(name, data, overrides, seed)
+        return {k: v + name if k.endswith('-deid-record.txt') else v for k, v in files.items()}
+    monkeypatch.setattr(di, 'run', leaky)
+    data = SAMPLE.read_bytes()
+    files = di.run('QUELLWRIGHT ZORVIA.csv', data, None, 7)
+    ok, lines = dw.leak_check('QUELLWRIGHT ZORVIA.csv', data, next(v for k, v in files.items() if k.endswith('.csv') and 'key' not in k),
+                              record=next(v for k, v in files.items() if k.endswith('.txt')), seed=7)
+    assert not ok and any('file name' in l for l in failed(lines)), failed(lines)
+
+    sys.path.insert(0, str(ROOT / 'tests'))
+    from test_deidentify import _xlsx_with_sheet
+    x = _xlsx_with_sheet('QUELLWRIGHT Z')
+    monkeypatch.setattr(di, 'run', lambda n, d, o=None, s=None: {k: v + ' QUELLWRIGHT Z' if k.endswith('.txt') else v
+                                                                for k, v in real(n, d, o, s).items()})
+    files = di.run('report.xlsx', x, None, 7)
+    ok, lines = dw.leak_check('report.xlsx', x, next(v for k, v in files.items() if k.endswith('-deidentified.csv')),
+                              record=next(v for k, v in files.items() if k.endswith('.txt')), seed=7)
+    assert not ok and any('sheet name' in l for l in failed(lines)), failed(lines)
+
+
+def test_a_clean_xlsx_with_a_named_sheet_passes(box):
+    sys.path.insert(0, str(ROOT / 'tests'))
+    from test_deidentify import _xlsx_with_sheet
+    box['gate'].write_text('armed\n')
+    drop(box, name='Zorvia statement.xlsx', data=_xlsx_with_sheet('QUELLWRIGHT Z'))
+    (res,) = dw.run_once(box, seed=3)
+    released = ''.join(p.read_text() for p in box['outbox'].iterdir())
+    assert res[0] is True, released
+    assert not re.search('QUELLWRIGHT|ZORVIA', released, re.I)
+    assert 'PASS  file name' in released and 'PASS  sheet name' in released
