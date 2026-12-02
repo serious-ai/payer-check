@@ -246,7 +246,7 @@ ul.plain li{margin:0 0 10px}
   var DATEPART = W('month mo week wk day quarter qtr period');
   var ATTR = W('cpt hcpcs code codes proc procedure mod modifier modifiers icd dx diagnosis diag pos place location loc ' +
     'facility site clinic department dept specialty status carc rarc denial denied source type category item ' +
-    'service svc sv it tos revenue rev drg ndc method mode flag level tier year cd');
+    'service svc sv it tos revenue rev drg ndc method mode flag level tier year');
   var PROVIDER_REASON = 'provider details, not the patient';
   var PREFIXES = 'VKLMNPQRST';
   var DATE_FMTS = [/^([0-9]{1,2})[/-]([0-9]{1,2})[/-]([0-9]{4}|[0-9]{2})(?:[ T].*)?$/, /^([0-9]{4})-([0-9]{1,2})-([0-9]{1,2})(?:[ T].*)?$/];
@@ -481,10 +481,12 @@ ul.plain li{margin:0 0 10px}
     var t = tokens(header).filter(function (w) { return !/^[0-9]+$/.test(w); });
     return t.some(function (w) { return PAYER[w] || CODE_WORDS[w]; }) && t.every(function (w) { return PAYER[w] || CODE_WORDS[w] || DESCRIBES[w]; });
   }
-  /* A column whose words are hidden from columns kept by hand: a name or person field, not its type or status. */
+  /* A column whose words are hidden from columns kept by hand: one that holds names, such as Patient Name, Last
+     Name or a bare Guarantor, and not one that only describes a person, such as Patient Sex or Last Activity. */
   function nameSource(header) {
-    var t = tokens(header);
-    return classify(header)[1] === NAME_FIELD && hits(t, NAME_SOURCE).length > 0 && !hits(t, NOT_NAME).length;
+    var t = tokens(header), nm = W('name fname lname');
+    return classify(header)[1] === NAME_FIELD && !hits(t, NOT_NAME).length &&
+      (hits(t, nm).length > 0 || t.every(function (w) { return NAME_SOURCE[w] && !nm[w]; }));
   }
   function scrub(cell, counts, amounts, names, runs) {
     var text = cell[0];
@@ -633,10 +635,13 @@ ul.plain li{margin:0 0 10px}
       else if (a === 'keep') line = 'kept (' + c.reason + ').';
       else line = 'dropped (' + c.reason + ').';
       if (c.reason === 'set by hand') line = line.replace(' (set by hand).', '.').replace(/\.+$/, '') + '. Set by hand.';
-      if (c.scan) line += ' It would drop by default, so it was checked for names. ' +
-        (hasNames ? 'This row\'s patient name, where written in Latin letters, became [name]. ' : 'No patient name column was found to check it against. ') +
+      if (c.scan && !hasNames && !c.runs) line += ' It would drop by default. No name check ran: no patient name column was found, and it names a ' +
+        'payer or code, so its capitalized words stay.';
+      else if (c.scan) line += ' It would drop by default, so it was checked for names. ' +
+        (hasNames ? 'This row\'s patient name became [name] where its letters are A to Z or accented Latin letters up to U+024F. '
+          : 'No patient name column was found to check it against. ') +
         (c.runs ? (hasNames ? 'So did any capitalized full name. ' : 'Any capitalized full name in it became [name]. ')
-          : 'It names a payer or code, so its ' + (hasNames ? 'other ' : '') + 'capitalized words stay. ') + 'Other names can remain.';
+          : 'It names a payer or code, so its other capitalized words stay. ') + 'Other names can remain.';
       L.push('- ' + n + ': ' + line);
     });
     if (derived) L.push('- ' + derived + ': added, worked out before the dates were cut' + (missingDays ? ', left blank on ' + plural(missingDays, 'row') + ' missing a date' : '') + '. Only the service year sits beside it, so the ' +

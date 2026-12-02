@@ -84,7 +84,7 @@ NAME_FIELD = 'a name or person field'
 DATEPART = W('month mo week wk day quarter qtr period')
 ATTR = W('cpt hcpcs code codes proc procedure mod modifier modifiers icd dx diagnosis diag pos place location loc '
          'facility site clinic department dept specialty status carc rarc denial denied source type category item '
-         'service svc sv it tos revenue rev drg ndc method mode flag level tier year cd')
+         'service svc sv it tos revenue rev drg ndc method mode flag level tier year')
 
 PREFIXES = 'VKLMNPQRST'
 DATE_FMTS = (re.compile(r'^([0-9]{1,2})[/-]([0-9]{1,2})[/-]([0-9]{4}|[0-9]{2})(?:[ T].*)?$'),     # month/day/year
@@ -341,9 +341,11 @@ def names_only(header):
 
 
 def name_source(header):
-    """A column whose words are hidden from columns kept by hand: a name or person field, not its type or status."""
+    """A column whose words are hidden from columns kept by hand: one that holds names, such as Patient Name, Last
+    Name or a bare Guarantor, and not one that only describes a person, such as Patient Sex or Last Activity."""
     t = set(tokens(header))
-    return classify(header)[1] == NAME_FIELD and bool(t & NAME_SOURCE) and not t & NOT_NAME
+    return (classify(header)[1] == NAME_FIELD and not t & NOT_NAME
+            and bool(t & W('name fname lname') or t <= NAME_SOURCE - W('name fname lname')))
 
 
 def scrub(cell, counts, amounts=False, names=None, runs=True):
@@ -540,12 +542,15 @@ def record(filename, sheet, h, body, cols, derived, missing_days, inline, unread
             line = 'dropped (%s).' % c['reason']
         if c['reason'] == 'set by hand':
             line = line.replace(' (set by hand).', '.').rstrip('.') + '. Set by hand.'
-        if c['scan']:
+        if c['scan'] and not has_names and not c['runs']:
+            line += (' It would drop by default. No name check ran: no patient name column was found, and it names a '
+                     'payer or code, so its capitalized words stay.')
+        elif c['scan']:
             line += ' It would drop by default, so it was checked for names. ' + (
-                ('This row\'s patient name, where written in Latin letters, became [name]. ' if has_names else
-                 'No patient name column was found to check it against. ') +
+                ('This row\'s patient name became [name] where its letters are A to Z or accented Latin letters up to '
+                 'U+024F. ' if has_names else 'No patient name column was found to check it against. ') +
                 (('So did any capitalized full name. ' if has_names else 'Any capitalized full name in it became [name]. ')
-                 if c['runs'] else 'It names a payer or code, so its %scapitalized words stay. ' % ('other ' if has_names else ''))
+                 if c['runs'] else 'It names a payer or code, so its other capitalized words stay. ')
                 + 'Other names can remain.')
         L.append('- %s: %s' % (n, line))
     if derived:

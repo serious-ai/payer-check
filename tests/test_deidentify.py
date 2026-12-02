@@ -255,7 +255,7 @@ def test_payer_columns_stay_for_the_payer_check(header):
     ('Reason Code', 'keep'), ('Remark Codes', 'keep'), ('Denial Code', 'keep'), ('Reason Code 1', 'keep'),
     ('Primary Plan', 'keep'), ('Secondary Plan', 'keep'), ('Note Code', 'drop'), ('Comment Code', 'drop'),
     ('Claim Detail ID', 'code'), ('Provider Cmnt', 'drop'), ('Proc Descrip', 'drop'), ('Denial Rsn', 'drop'),
-    ('Service Summary', 'drop'), ('Provider Summary', 'drop'), ('Primary Care Plan', 'drop'), ('Reason Cd', 'keep'),
+    ('Service Summary', 'drop'), ('Provider Summary', 'drop'), ('Primary Care Plan', 'drop'), ('Reason Cd', 'drop'), ('Care Plan Name', 'drop'),
     ('Primary Treatment Plan', 'drop')])
 def test_free_text_and_name_rules_come_before_provider_and_payer(header, action):
     assert di.classify(header)[0] == action
@@ -304,7 +304,7 @@ def test_names_with_accents_and_initials_go_and_payer_names_stay():
     assert col('Notes') == {'f/u for [name] [name], new patient, office visit, spoke with [name] and [name]'}
     assert col('Payer Desc') == {'Sample Health Gold'} and col('Plan') == {'Sample Plan Part B'}
     checked = '- %s: kept. Set by hand. It would drop by default, so it was checked for names. This row\'s patient ' \
-              'name, where written in Latin letters, became [name]. '
+              'name became [name] where its letters are A to Z or accented Latin letters up to U+024F. '
     assert checked % 'Payer Desc' + 'It names a payer or code, so its other capitalized words stay.' in rec
     assert checked % 'Notes' + 'So did any capitalized full name. Other names can remain.' in rec
     assert 'Inside kept columns, replaced: 24 names.' in rec
@@ -331,7 +331,16 @@ def test_kept_text_without_a_name_column_says_so_and_catches_more_name_shapes():
     assert not re.search('McQuellan|Šimkovar|MacTavish|Oskendale', text)
     assert '- Notes: kept. Set by hand. It would drop by default, so it was checked for names. No patient name column ' \
            'was found to check it against. Any capitalized full name in it became [name]. Other names can remain.' in rec
-    assert 'patient name, where' not in rec
+    assert 'patient name became' not in rec
+
+    sexed = 'Enc#,Patient Sex,Last Activity,Payer Name,Notes,Sv It Desc\n' + ''.join(
+        '%d,F,called,SAMPLE PLAN A,zorvia called back,Office Visit Established\n' % (9300 + n) for n in range(3))
+    g = di.run('sexed.csv', sexed.encode(), {'Notes': 'keep', 'Sv It Desc': 'keep'}, 2)
+    assert 'zorvia called back' in g['sexed-deidentified.csv'], 'no name column, so the lowercase name is not caught'
+    assert 'Office Visit Established' in g['sexed-deidentified.csv']
+    grec = g['sexed-deid-record.txt']
+    assert 'No patient name column was found to check it against.' in grec and 'patient name became' not in grec
+    assert '- Sv It Desc: kept. Set by hand. It would drop by default. No name check ran:' in grec
     assert '- Service: kept. Set by hand.' in rec, 'the content rule dropped it, so capitalized names are still checked'
 
     family = 'Enc#,Responsible Party,Notes\n' + ''.join('%d,"Vashmere, Marrek",aunt marrek vashmere called\n' % (9200 + n)
