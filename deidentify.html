@@ -177,8 +177,8 @@ ul.plain li{margin:0 0 10px}
 <li><b>Every date</b> becomes its year. When a report has a service date and a payment date, the days between them are worked out first and added as a column.</li>
 <li><b>Names, addresses, phone numbers and birth dates</b> are dropped, and so is another person named beside a payer word, like Insurance Guarantor or Ins Insured. Ages over 89 show as 90+.</li>
 <li><b>Free text</b> is dropped: notes, comments, memos, messages, summaries, reasons, descriptions, remarks, responses, actions and info, whoever's column they sit in (Provider Comments, Insurance Notes, CPT Description and Payer Response too), a bare Plan column, which can be a care plan, and a payment plan. Insurance Plan, Plan Name and Primary Plan stay, and so does a column of reason or remark codes, like Reason Code. A column whose cells read as typed sentences in lowercase drops too, however short the report.</li>
-<li><b>Amounts, codes, payer and provider names</b> stay. Any date, phone number, email or long number typed inside them is replaced. A payer cell that says self pay and holds more words, like a guarantor's name, becomes Self pay, while Self Funded, Self-Insured and Self Administered plans stay. Any other name typed into a kept column isn't caught, so check a payer, provider or other kept column that might hold a patient's name before sending.</li>
-<li><b>Columns it doesn't recognize</b> are dropped too, and the record names every dropped column. If you keep one of them by hand, numbers of 4 or 5 digits in it (a ZIP code, a short account number) become [number] unless they're written as an amount, and it's checked for names. When the file has a column of names (the patient's, or a guarantor's or relative's), each word of that row's names becomes [name], in any alphabet. A capitalized full name (Jane Doe, J. Doe, Dr. Doe) becomes [name] too, and so does any other word with a capital in it, except the first word of a sentence when only its first letter is a capital. A column named for a payer or a code and its description, like Payer Desc, keeps its capitalized words. The record says which checks ran and counts what was replaced. A name in lowercase, a single name that opens a sentence, or a name in a script without capitals can still get through, so read the column before sending it.</li>
+<li><b>Amounts, codes, payer and provider names</b> stay. Any date, phone number, email, street address, PO box or long number typed inside them is replaced. Capitalized words after a person label, like Patient: or Signature: Jane M. Doe, become [name], and so does a full name from the file's name columns, from any row. A payer cell that says self pay and holds more words, like a guarantor's name, becomes Self pay, while Self Funded, Self-Insured and Self Administered plans stay. Any other name typed into a kept column isn't caught, so check a payer, provider or other kept column that might hold a patient's name before sending.</li>
+<li><b>Columns it doesn't recognize</b> are dropped too, and the record names every dropped column. If you keep one of them by hand, numbers of 4 or 5 digits in it (a ZIP code, a short account number) become [number] unless they're written as an amount, and it's checked for names. When the file has a column of names (the patient's, or a guarantor's or relative's), each word of every name in it, from any row, becomes [name], in any alphabet. A capitalized full name (Jane Doe, J. Doe, Dr. Doe) becomes [name] too, and so does any other word with a capital in it, except the first word of a sentence when only its first letter is a capital. A column named for a payer or a code and its description, like Payer Desc, keeps its capitalized words. The record says which checks ran and counts what was replaced. A name in lowercase, a single name that opens a sentence, or a name in a script without capitals can still get through, so read the column before sending it.</li>
 </ul>
 <p>No AI runs here, only plain rules anyone can read in this page's code. One part stays with you: before sending, make sure nobody at the practice knows of a way the remaining details (a rare procedure, a very small payer) could point to a particular patient.</p>
 </div>
@@ -188,16 +188,16 @@ ul.plain li{margin:0 0 10px}
 <footer>
 <div class="wrap">
 <p><b>Built by Chris Duff, M.D., at Serious AI Partners.</b> Questions? Reply to the email this link came in, or ask the person who forwarded it.</p>
-<p>De-identifier v0.3. Free to use. Code under the Apache License 2.0, text under Creative Commons Attribution 4.0.</p>
+<p>De-identifier v0.4. Free to use. Code under the Apache License 2.0, text under Creative Commons Attribution 4.0.</p>
 </div>
 </footer>
 
 <script>
-/* De-identifier v0.3. Line for line with deidentify.py. tests/test_deidentify.py runs both on the same files and
+/* De-identifier v0.4. Line for line with deidentify.py. tests/test_deidentify.py runs both on the same files and
    requires byte-identical output, and fails the build on any network request from this page. */
 (function () {
   'use strict';
-  var VERSION = '0.3.0';
+  var VERSION = '0.4.0';
 
   /* ---------- header words ---------- */
   function W(s) { var o = Object.create(null); s.split(' ').forEach(function (w) { o[w] = 1; }); return o; }
@@ -281,6 +281,8 @@ ul.plain li{margin:0 0 10px}
     [/(?:[Hh][Tt][Tt][Pp][Ss]?:\/\/|[Ww][Ww][Ww]\.)[^ \t\r\n]+/g, '[link]', 'web links'],
     [/\b[0-9]{3}-[0-9]{2}-[0-9]{4}\b/g, '[number]', 'social security numbers'],
     [/(?:\([0-9]{3}\) ?|\b[0-9]{3}[-. ])[0-9]{3}[-. ][0-9]{4}\b/g, '[phone]', 'phone numbers'],
+    /* a house number, up to four words and a street word (1234 Elm Street, 77 N Oak Ave Apt 4), or a PO box */
+    [/\b[0-9]{1,6}[A-Za-z]?(?:[ \t]+(?:[NSEW]|NE|NW|SE|SW)\.?)?(?:[ \t]+[A-Za-z0-9][A-Za-z0-9'.\-]*){1,4}?[ \t]+(?:street|st|avenue|ave|road|rd|boulevard|blvd|drive|dr|lane|ln|way|court|ct|place|pl|parkway|pkwy|highway|hwy|circle|cir|terrace|ter|trail|trl)\b\.?(?:[ \t,]+(?:apt|apartment|unit|suite|ste|#)[ \t]*[A-Za-z0-9\-]+)?|\bP\.?[ \t]*O\.?[ \t]+Box[ \t]+[0-9]+\b/gi, '[address]', 'street addresses'],
     [new RegExp(DATES_IN_TEXT, 'gi'), '[date]', 'dates'],
     [/\b[0-9]{1,3}(?:\.[0-9]{1,3}){3}\b/g, '[number]', 'IP addresses'],
     [/\b[0-9]{6,}\b/g, '[number]', 'long numbers']];
@@ -290,6 +292,15 @@ ul.plain li{margin:0 0 10px}
   var CAP_WORD = '(?:' + PART + '|[' + UPPER + ']\'' + PART + ')(?:-' + PART + ')?';       /* and O'Doe, Doe-Roe */
   var INITIAL = '(?:[' + UPPER + ']|Mr|Mrs|Ms|Dr)\\.';
   var NAME_WORD = /[\p{L}\p{M}]+/gu;   /* a word in any alphabet; the script builds the same class from Unicode's tables */
+  var PERSON_LABELS = ['signature', 'signed by', 'signed', 'patient name', 'patient', 'pt', 'name', 'guarantor', 'parent',
+    'mother', 'father', 'guardian', 'spouse', 'insured', 'subscriber', 'responsible party'];
+  function anyCase(word) {
+    return word.split('').map(function (ch) { return /[a-z]/.test(ch) ? '[' + ch + ch.toUpperCase() + ']' : ch === ' ' ? '[ \t]+' : ch; }).join('');
+  }
+  /* a person label and a colon, then up to four capitalized words or initials: Signature: Jane M. Doe, Name: Doe, Jane */
+  var CAP_TOKEN = "[\\p{Lu}\\p{Lt}][\\p{L}\\p{M}'\\-]*\\.?";
+  var LABELED = new RegExp('((?:^|[^\\p{L}\\p{M}])(?:' + PERSON_LABELS.map(anyCase).join('|') + ')[ \\t]*:[ \\t]*)(' + CAP_TOKEN +
+    '(?:(?:[ \\t]+|,[ \\t]*)' + CAP_TOKEN + '){0,3})', 'gu');
   /* a ZIP code or short account number, but not an amount ($45000, 45000.00, 12,345) or a decimal's digits (0.12345) */
   var SHORT_NUMBER = /(^|[^0-9.$]|(?:^|[^0-9$])\.)([0-9]{4,5})(?![0-9]|\.[0-9]|,[0-9]{3}(?![0-9]))/g;
   /* a capitalized full name: Jane Doe, Doe, Jane, Jane Q. Doe, J. Doe, Dr. Doe */
@@ -570,6 +581,26 @@ ul.plain li{margin:0 0 10px}
       return out;
     });
   }
+  /* Two words of one person's name from the file's name columns, side by side (with only spaces, commas, periods,
+     hyphens, apostrophes or initials between), become [name]. A single word stays, so a payer word that is also a
+     surname (Cross) stays. */
+  function fullNames(text, pairs, counts) {
+    var ms = [], m, re = new RegExp(NAME_WORD.source, 'gu');
+    while ((m = re.exec(text)) !== null) if (len(key(m[0])) >= 2) ms.push({ s: m.index, e: m.index + m[0].length, w: m[0] });
+    var hit = {}, n = 0;
+    for (var k = 0; k + 1 < ms.length; k++) {
+      var a = ms[k], b = ms[k + 1];
+      if (pairs[key(a.w) + '\u0000' + key(b.w)] && /^[ \t,.'\-]*$/.test(text.slice(a.e, b.s).replace(NAME_WORD, ''))) {
+        if (!hit[a.s]) { hit[a.s] = 1; n++; }
+        if (!hit[b.s]) { hit[b.s] = 1; n++; }
+      }
+    }
+    if (!n) return text;
+    counts.names = (counts.names || 0) + n;
+    var out = '', at = 0;
+    ms.forEach(function (x) { if (hit[x.s]) { out += text.slice(at, x.s) + '[name]'; at = x.e; } });
+    return out + text.slice(at);
+  }
   function scrub(cell, counts, amounts, names, runs, short) {
     var text = cell[0];
     if (cell[1] !== null) { counts.dates = (counts.dates || 0) + 1; return '[date]'; }
@@ -579,6 +610,9 @@ ul.plain li{margin:0 0 10px}
       text = text.replace(p[0], function () { n++; return p[1]; });
       if (n) counts[p[2]] = (counts[p[2]] || 0) + n;
     });
+    var l = 0;
+    text = text.replace(LABELED, function (m, label) { l++; return label + '[name]'; });
+    if (l) counts['labeled names'] = (counts['labeled names'] || 0) + l;
     if (short) {
       var s = 0;
       text = text.replace(SHORT_NUMBER, function (m, before) { s++; return before + '[number]'; });
@@ -673,9 +707,15 @@ ul.plain li{margin:0 0 10px}
       var inline = {}, missingDays = 0, unreadable = {}, outRows = [];
       var firstCode = cols.filter(function (c) { return c.action === 'code'; })[0] || null;
       var nameCols = cols.filter(function (c) { return c.named; }).map(function (c) { return c.i; });
+      var names = Object.create(null), pairs = Object.create(null), anyPair = false;   /* every name in the file, not only the row's own */
+      body.forEach(function (r) {
+        nameCols.forEach(function (i) {
+          var ws = wordsOf(r[i][0]).filter(function (w) { return len(w) >= 2; });
+          ws.forEach(function (a) { names[a] = 1; ws.forEach(function (b) { if (a !== b) { pairs[a + '\u0000' + b] = 1; anyPair = true; } }); });
+        });
+      });
       body.forEach(function (r, idx) {
-        var out = [], names = Object.create(null);
-        nameCols.forEach(function (i) { wordsOf(r[i][0]).forEach(function (w) { if (len(w) >= 2) names[w] = 1; }); });
+        var out = [];
         cols.forEach(function (c) {
           var cell = r[c.i], a = c.action, v = cell[0];
           if (a === 'drop') return;
@@ -689,6 +729,7 @@ ul.plain li{margin:0 0 10px}
             v = m ? (parseInt(m[1], 10) > 89 ? '90+' : m[1]) : '';
           } else {
             v = scrub(cell, inline, c.reason === 'an amount or count', c.scan ? names : null, c.runs, c.scan);
+            if (!c.scan && anyPair) v = fullNames(v, pairs, inline);
             if (c.payer) v = selfPay(v, inline);
           }
           out.push(v);
@@ -745,7 +786,7 @@ ul.plain li{margin:0 0 10px}
       if (c.scan && !hasNames && !c.runs) line += ' It would drop by default. No name check ran: no patient name column was found, and it names a ' +
         'payer or code, so its capitalized words stay. Numbers of 4 or 5 digits became [number].';
       else if (c.scan) line += ' It would drop by default, so it was checked for names. ' +
-        (hasNames ? 'This row\'s patient name became [name], in any alphabet. ' : 'No patient name column was found to check it against. ') +
+        (hasNames ? 'Every name word found in the file\'s name columns became [name], in any alphabet. ' : 'No patient name column was found to check it against. ') +
         (c.runs ? (hasNames ? 'So did any capitalized full name and any other word with a capital in it, except the first word of a ' +
             'sentence when only its first letter is a capital. ' : 'Any capitalized full name in it became [name], and so did any other word ' +
             'with a capital in it, except the first word of a sentence when only its first letter is a capital. ')
@@ -768,9 +809,12 @@ ul.plain li{margin:0 0 10px}
     var births = by('dob birth birthdate bday');
     L.push('', 'The 18 Safe Harbor identifiers',
       '1. Names: ' + note(cols.filter(function (c) { return c.action === 'drop' && c.reason === NAME_FIELD; }).map(function (c) { return c.name; }), 'no name column found.') +
+        (hasNames ? ' A full name from the file\'s name columns, two of its words side by side, became [name] in every kept column.' : '') +
+        ' Capitalized words after a person label (Patient:, Name:, Signature: and the like) became [name] in every kept column.' +
         (cols.some(function (c) { return c.payer; }) ? ' A kept payer cell that says self pay and holds more words (a guarantor\'s name, say) became Self pay.' : '') +
         (kept.some(function (c) { return c.payer || c.reason === PROVIDER_REASON; }) ? ' Any other name typed into a kept payer or provider column stays, so read those columns before sending.' : ''),
-      '2. Addresses, cities and ZIP codes: ' + note(by('address addr street city zip zipcode postal'), 'none found.'),
+      '2. Addresses, cities and ZIP codes: ' + note(by('address addr street city zip zipcode postal'), 'none found.') +
+        ' Street addresses and PO boxes typed inside kept text are replaced.',
       '3. Dates: ' + (years.length ? 'cut to the year in ' + years.join(', ') + '.' : 'no date column found.') +
         (derived ? ' Dropped beside the days column: ' + cols.filter(function (c) { return c.reason === SECOND_DATE; }).map(function (c) { return c.name; }).join(', ') + '.' : '') +
         (births.length ? ' Birth dates dropped: ' + births.join(', ') + '.' : '') +

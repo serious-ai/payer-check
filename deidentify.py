@@ -29,15 +29,17 @@ header, then checked by its contents:
     Remark Codes) holds codes, not text, and isn't free text. A column the header rules keep drops as free text too
     when at least half its cells read as typed in lowercase (and, in a payer or provider column, most cells differ),
     or from 20 rows when most of its cells differ and average over 25 characters.
-  - Amounts, codes, payer and provider names are kept. Any dates, phone numbers, emails or long numbers typed
-    inside them are replaced, and a payer cell that says self pay and holds more words (a guarantor's name) becomes
-    Self pay, though Self Funded, Self-Insured, Self Administered and Cash Balance plans stay. Any other name typed into a kept column
-    stays.
+  - Amounts, codes, payer and provider names are kept. Any dates, phone numbers, emails, street addresses, PO boxes
+    or long numbers typed inside them are replaced. Capitalized words after a person label and a colon (Patient:,
+    Name:, Signature: Jane M. Doe) become [name], and so do two words of any one name from the file's name columns
+    side by side (DOE JANE), on any row. A payer cell that says self pay and holds more words (a guarantor's name)
+    becomes Self pay, though Self Funded, Self-Insured, Self Administered and Cash Balance plans stay. Any other name
+    typed into a kept column stays, a single word of a name included.
   - Columns it doesn't recognize are dropped too, and the record names every dropped column. Use --keep to keep
     one. A column kept by hand over a default drop loses numbers of 4 or 5 digits and is checked for names. When the
     file has a column of names (the patient's, or a guarantor's, relative's or other person's, Guarantor 2 too) with
     a name word in its header or at least one cell that holds more than flags (Y, No, Self, Mother), each word of
-    two or more letters of that row's names becomes [name], in any alphabet. A capitalized
+    two or more letters of every name in those columns, from any row, becomes [name], in any alphabet. A capitalized
     full name (Jane Doe, Doe, Jane, Jane Q. Doe, J. Doe, Dr. Doe) becomes [name] too, and so does any other word with
     a capital in it except a sentence's first word when only its first letter is a capital, unless the column's header
     names a payer or a code and its description, such as Payer Desc or CPT Description. The record says which checks
@@ -51,7 +53,7 @@ import argparse, csv, datetime, io, math, re, secrets, sys, unicodedata, zipfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-VERSION = '0.3.0'
+VERSION = '0.4.0'
 
 # ---------- header words ----------
 W = lambda s: set(s.split())
@@ -129,11 +131,17 @@ DATES_IN_TEXT = (r'\b' + MON + r' [0-9]{1,2}(?:st|nd|rd|th)?,? [0-9]{4}\b'      
                  r'|\b' + MON + r' [0-9]{1,2}(?:st|nd|rd|th)?\b'                   # Mar 4
                  r'|\b[0-9]{1,2}/[0-9]{1,2}\b'                                     # 3/4
                  r'|\b[0-9]{8}\b')                                                 # 20260304
+# a house number, up to four words and a street word (1234 Elm Street, 77 N Oak Ave Apt 4), or a PO box
+STREET = (r"\b[0-9]{1,6}[A-Za-z]?(?:[ \t]+(?:[NSEW]|NE|NW|SE|SW)\.?)?(?:[ \t]+[A-Za-z0-9][A-Za-z0-9'.\-]*){1,4}?[ \t]+"
+          r"(?:street|st|avenue|ave|road|rd|boulevard|blvd|drive|dr|lane|ln|way|court|ct|place|pl|parkway|pkwy|highway|hwy|"
+          r"circle|cir|terrace|ter|trail|trl)\b\.?(?:[ \t,]+(?:apt|apartment|unit|suite|ste|#)[ \t]*[A-Za-z0-9\-]+)?"
+          r"|\bP\.?[ \t]*O\.?[ \t]+Box[ \t]+[0-9]+\b")
 AMOUNT_LIKE = re.compile(r'^-?\$?[0-9,]*\.[0-9]+$|^-?\$[0-9,]+$|^-?[0-9]{1,3}(?:,[0-9]{3})+$|^-?[0-9]{1,5}$')
 INLINE = ((re.compile(r'[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}', A), '[email]', 'emails'),
           (re.compile(r'(?:[Hh][Tt][Tt][Pp][Ss]?://|[Ww][Ww][Ww]\.)[^ \t\r\n]+', A), '[link]', 'web links'),
           (re.compile(r'\b[0-9]{3}-[0-9]{2}-[0-9]{4}\b', A), '[number]', 'social security numbers'),
           (re.compile(r'(?:\([0-9]{3}\) ?|\b[0-9]{3}[-. ])[0-9]{3}[-. ][0-9]{4}\b', A), '[phone]', 'phone numbers'),
+          (re.compile(STREET, A | re.I), '[address]', 'street addresses'),
           (re.compile(DATES_IN_TEXT, A | re.I), '[date]', 'dates'),
           (re.compile(r'\b[0-9]{1,3}(?:\.[0-9]{1,3}){3}\b', A), '[number]', 'IP addresses'),
           (re.compile(r'\b[0-9]{6,}\b', A), '[number]', 'long numbers'))
@@ -146,12 +154,13 @@ CAP_WORD = r"(?:%s|[%s]'%s)(?:-%s)?" % (PART, UPPER, PART, PART)       # and O'D
 INITIAL = r'(?:[%s]|Mr|Mrs|Ms|Dr)\.' % UPPER
 
 
-def letter_ranges():
-    """Every letter and combining mark in this Python's Unicode tables, as regex ranges: a word is a run of them, in
-    any alphabet. A letter added to Unicode after those tables reads as a gap between words."""
+def letter_ranges(cats=('L', 'M')):
+    """Every letter and combining mark (or, with cats, every character of those categories) in this Python's Unicode
+    tables, as regex ranges: a word is a run of them, in any alphabet. A letter added to Unicode after those tables
+    reads as a gap between words."""
     out, start = [], None
     for cp in range(sys.maxunicode + 2):
-        ok = cp <= sys.maxunicode and unicodedata.category(chr(cp))[0] in 'LM'
+        ok = cp <= sys.maxunicode and (unicodedata.category(chr(cp)) in cats or unicodedata.category(chr(cp))[0] in cats)
         if ok and start is None:
             start = cp
         elif not ok and start is not None:
@@ -160,7 +169,20 @@ def letter_ranges():
     return ''.join(out)
 
 
-NAME_WORD = re.compile('[%s]+' % letter_ranges())        # the page uses [\p{L}\p{M}]+
+LETTERS, CAPITALS = letter_ranges(), letter_ranges(('Lu', 'Lt'))   # the page uses \p{L}\p{M} and \p{Lu}\p{Lt}
+NAME_WORD = re.compile('[%s]+' % LETTERS)
+PERSON_LABELS = ['signature', 'signed by', 'signed', 'patient name', 'patient', 'pt', 'name', 'guarantor', 'parent',
+                 'mother', 'father', 'guardian', 'spouse', 'insured', 'subscriber', 'responsible party']
+
+
+def any_case(word):
+    return ''.join('[%s%s]' % (ch, ch.upper()) if ch.isalpha() else '[ \\t]+' if ch == ' ' else ch for ch in word)
+
+
+# a person label and a colon, then up to four capitalized words or initials: Signature: Jane M. Doe, Name: Doe, Jane
+CAP_TOKEN = "[%s][%s'\\-]*\\.?" % (CAPITALS, LETTERS)
+LABELED = re.compile('((?:^|[^%s])(?:%s)[ \t]*:[ \t]*)(%s(?:(?:[ \t]+|,[ \t]*)%s){0,3})' % (
+    LETTERS, '|'.join(any_case(w) for w in PERSON_LABELS), CAP_TOKEN, CAP_TOKEN))
 # a ZIP code or short account number, but not an amount ($45000, 45000.00, 12,345) or a decimal's digits (0.12345)
 SHORT_NUMBER = re.compile(r'(^|[^0-9.$]|(?:^|[^0-9$])\.)([0-9]{4,5})(?![0-9]|\.[0-9]|,[0-9]{3}(?![0-9]))')
 # a capitalized full name: Jane Doe, Doe, Jane, Jane Q. Doe, J. Doe, Dr. Doe
@@ -482,6 +504,26 @@ def capitals(text, hide):
     return ''.join(out) + text[at:]
 
 
+def full_names(text, pairs, counts):
+    """Two words of one person's name from the file's name columns, side by side (with only spaces, commas, periods,
+    hyphens, apostrophes or initials between), become [name]. A single word stays, so a payer word that is also a
+    surname (Cross) stays."""
+    ms = [m for m in NAME_WORD.finditer(text) if len(key(m.group(0))) >= 2]
+    hit = set()
+    for a, b in zip(ms, ms[1:]):
+        if (key(a.group(0)), key(b.group(0))) in pairs and re.fullmatch("[ \t,.'\\-]*", NAME_WORD.sub('', text[a.end():b.start()])):
+            hit |= {a.start(), b.start()}
+    if not hit:
+        return text
+    counts['names'] = counts.get('names', 0) + len(hit)
+    out, at = [], 0
+    for m in ms:
+        if m.start() in hit:
+            out += [text[at:m.start()], '[name]']
+            at = m.end()
+    return ''.join(out) + text[at:]
+
+
 def scrub(cell, counts, amounts=False, names=None, runs=True, short=False):
     """A kept cell with any date, phone, email, link or long number inside it replaced. An Excel date cell
     becomes [date]. A plain amount passes through, and in an amount column so does any number. With short (a column
@@ -498,6 +540,9 @@ def scrub(cell, counts, amounts=False, names=None, runs=True, short=False):
         text, n = pat.subn(repl, text)
         if n:
             counts[what] = counts.get(what, 0) + n
+    text, n = LABELED.subn(lambda m: m.group(1) + '[name]', text)
+    if n:
+        counts['labeled names'] = counts.get('labeled names', 0) + n
     if short:
         text, n = SHORT_NUMBER.subn(lambda m: m.group(1) + '[number]', text)
         if n:
@@ -612,9 +657,14 @@ def run(filename, data, overrides=None, seed=None):
     inline, missing_days, unreadable = {}, 0, {}
     out_rows = []
     name_cols = [c['i'] for c in cols if c['named']]
+    names, pairs = set(), set()                         # every name in the file, not only the row's own
+    for r in body:
+        for i in name_cols:
+            ws = [w for w in words_of(r[i][0]) if len(w) >= 2]
+            names |= set(ws)
+            pairs |= {(a, b) for a in ws for b in ws if a != b}
     for idx, r in enumerate(body):
         out = []
-        names = {w for i in name_cols for w in words_of(r[i][0]) if len(w) >= 2}
         for c in cols:
             cell, a = r[c['i']], c['action']
             if a == 'drop':
@@ -633,6 +683,8 @@ def run(filename, data, overrides=None, seed=None):
             else:
                 v = scrub(cell, inline, c['reason'] == 'an amount or count', names if c['scan'] else None, c['runs'],
                           c['scan'])
+                if not c['scan'] and pairs:
+                    v = full_names(v, pairs, inline)
                 if c['payer']:
                     v = self_pay(v, inline)
             out.append(v)
@@ -706,7 +758,7 @@ def record(sheet, h, footers, body, cols, derived, missing_days, inline, unreada
                      'payer or code, so its capitalized words stay. Numbers of 4 or 5 digits became [number].')
         elif c['scan']:
             line += ' It would drop by default, so it was checked for names. ' + (
-                ('This row\'s patient name became [name], in any alphabet. ' if has_names
+                ('Every name word found in the file\'s name columns became [name], in any alphabet. ' if has_names
                  else 'No patient name column was found to check it against. ') +
                 (('So did any capitalized full name and any other word with a capital in it, except the first word of a '
                   'sentence when only its first letter is a capital. ' if has_names else
@@ -735,11 +787,16 @@ def record(sheet, h, footers, body, cols, derived, missing_days, inline, unreada
     L += ['', 'The 18 Safe Harbor identifiers',
           '1. Names: ' + note([c['name'] for c in cols if c['action'] == 'drop' and c['reason'] == NAME_FIELD],
                               'no name column found.')
+          + (' A full name from the file\'s name columns, two of its words side by side, became [name] in every kept '
+             'column.' if has_names else '')
+          + ' Capitalized words after a person label (Patient:, Name:, Signature: and the like) became [name] in every '
+            'kept column.'
           + (' A kept payer cell that says self pay and holds more words (a guarantor\'s name, say) became Self pay.'
              if any(c['payer'] for c in cols) else '')
           + (' Any other name typed into a kept payer or provider column stays, so read those columns before sending.'
              if any(c['payer'] or c['reason'] == 'provider details, not the patient' for c in kept) else ''),
-          '2. Addresses, cities and ZIP codes: ' + note(by('address addr street city zip zipcode postal'), 'none found.'),
+          '2. Addresses, cities and ZIP codes: ' + note(by('address addr street city zip zipcode postal'), 'none found.')
+          + ' Street addresses and PO boxes typed inside kept text are replaced.',
           '3. Dates: ' + ('cut to the year in %s.' % ', '.join(years) if years else 'no date column found.')
           + (' Dropped beside the days column: %s.' % ', '.join(c['name'] for c in cols if c['reason'] == SECOND_DATE)
              if derived else '')

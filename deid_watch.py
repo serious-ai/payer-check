@@ -20,7 +20,7 @@ headers only, never a cell value. Output files are named by run time and words f
 name can't carry a patient name into the outbox, and the leak check confirms the copy and record are the same
 whatever the file and its first sheet are called.
 """
-import argparse, csv, hashlib, io, os, re, secrets, shutil, subprocess, sys, time, zipfile
+import argparse, csv, hashlib, io, os, re, secrets, shutil, subprocess, sys, time, unicodedata, zipfile
 from datetime import datetime
 from pathlib import Path
 
@@ -28,7 +28,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import deidentify as di  # noqa: E402
 
-WATCH_VERSION = '0.2.0'
+WATCH_VERSION = '0.3.0'
 SETTLE_SECONDS = 20                 # a file must sit unchanged this long (a download still in progress is skipped)
 PARTIAL = re.compile(r'\.(crdownload|download|part|partial|tmp)$|^~\$|^\.', re.I)
 OK_EXT = re.compile(r'\.(csv|xlsx|txt)$', re.I)
@@ -47,6 +47,9 @@ PATTERNS = {
     'phone number': re.compile(r'(?:\([0-9]{3}\) ?|\b[0-9]{3}[-. ])[0-9]{3}[-. ][0-9]{4}\b'),
     'IP address': re.compile(r'\b[0-9]{1,3}(?:\.[0-9]{1,3}){3}\b'),
     'full or partial date': DATE_IN_TEXT,
+    'street address or PO box': re.compile(
+        r'\b[0-9]{1,6}\s+(?:[\w.\'-]+\s+){1,5}?(?:street|st|avenue|ave|road|rd|boulevard|blvd|drive|dr|lane|ln|way|court|ct|'
+        r'place|pl|parkway|pkwy|highway|hwy|circle|cir|terrace|ter|trail|trl)\b|\bp\.?\s*o\.?\s+box\s+[0-9]+', re.I),
 }
 AMOUNT_HDR = re.compile(r'amt|amount|billed|allowed|alwd|aprv|paid|pay|charge|price|fee|total|balance|bal|units?\b|qty|'
                         r'days|count|rvu|rate|adj|copay|coins|deduct', re.I)
@@ -244,6 +247,26 @@ def leak_check(name, data, deid_csv, record=None, seed=None):
                 if any(w in words for w in re.findall(r'[a-z]{3,}', cell.lower())):
                     n += 1
     check('names: no word from a removed name column appears (%s words checked)' % format(len(words), ','), n)
+
+    # 8b. no full name from a raw name column, on any row, appears anywhere in the copy: two of one person's words
+    # side by side in any cell, or the whole name. Nothing is subtracted for words that also sit in kept columns.
+    def name_tokens(text):
+        return re.findall(r'[^\W\d_]{2,}', unicodedata.normalize('NFC', text).lower())
+    pairs, wholes = set(), set()
+    for i in name_cols:
+        for r in every:
+            ws = name_tokens(r[i][0])
+            if len(set(ws)) >= 2:
+                pairs |= {(a, b) for a in ws for b in ws if a != b}
+                wholes.add(' '.join(ws))
+    n = 0
+    for o in orows:
+        for cell in o:
+            ws = name_tokens(cell)
+            if any(p in pairs for p in zip(ws, ws[1:])) or (wholes and ' '.join(ws) in wholes):
+                n += 1
+    check('names: no full name from a raw name column appears anywhere in the copy (%s names checked)'
+          % format(len(wholes), ','), n)
 
     # 9. a kept payer cell that says self pay holds nothing more, such as a guarantor's name
     n, cols = 0, set()
