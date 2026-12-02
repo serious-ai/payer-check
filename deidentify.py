@@ -11,8 +11,8 @@ Reads a CSV or an Excel (.xlsx) export and writes three files:
 <label> keeps only words from a fixed list (cpt, payment, report and the like), or is export, and the record leaves
 out the file and sheet names, since either can hold a patient's name.
 
-Lines with only one cell filled are left out, and so are lines with no visit number (a coded column, with no space in
-the value) and no readable date when the file has such columns: totals and footers. Each column is handled by its
+Lines with only one cell filled are left out, and so are lines that fill fewer than half of the columns more than
+half the lines fill: totals and footers. Each column is handled by its
 header, then checked by its contents:
   - Account, encounter, claim, member and similar numbers become random visit codes (164.514(c)): a code is not
     made from anything about the patient, and the key never leaves the practice.
@@ -30,12 +30,13 @@ header, then checked by its contents:
     or from 20 rows when most of its cells differ and average over 25 characters.
   - Amounts, codes, payer and provider names are kept. Any dates, phone numbers, emails or long numbers typed
     inside them are replaced, and a payer cell that says self pay and holds more words (a guarantor's name) becomes
-    Self pay, though Self Funded, Self-Insured and Cash Balance plans stay. Any other name typed into a kept column
+    Self pay, though Self Funded, Self-Insured, Self Administered and Cash Balance plans stay. Any other name typed into a kept column
     stays.
   - Columns it doesn't recognize are dropped too, and the record names every dropped column. Use --keep to keep
     one. A column kept by hand over a default drop loses numbers of 4 or 5 digits and is checked for names. When the
-    file has a column of names (the patient's, or a guarantor's, relative's or other person's, Guarantor 2 too), each
-    word of that row's names other than a single letter, a flag or a relationship becomes [name], in any alphabet. A capitalized
+    file has a column of names (the patient's, or a guarantor's, relative's or other person's, Guarantor 2 too) with
+    a name word in its header or at least one cell that holds more than flags (Y, No, Self, Mother), each word of
+    two or more letters of that row's names becomes [name], in any alphabet. A capitalized
     full name (Jane Doe, Doe, Jane, Jane Q. Doe, J. Doe, Dr. Doe) becomes [name] too, and so does any other word with
     a capital in it except a sentence's first word when only its first letter is a capital, unless the column's header
     names a payer or a code and its description, such as Payer Desc or CPT Description. The record says which checks
@@ -102,11 +103,11 @@ CONNECTORS = W('of and the de del la las los le van der von du da di dos das y e
 SELF_PAY = W('self selfpay cash')
 SELF_PAY_WHO, SELF_PAY_PAYS = W('private patient pt'), W('pay payment responsibility resp')
 SELF_PAY_OK = SELF_PAY | SELF_PAY_WHO | SELF_PAY_PAYS | W('guarantor only')
-SELF_FUNDED = W('funded insured insurance fund balance')    # after self or cash, a plan type: Self Funded, Cash Balance
+SELF_FUNDED = W('funded insured insurance fund balance administered')    # after self or cash, a plan type: Self Funded, Cash Balance
 LABEL_WORDS = W('cpt payment payments report charge charges remit remits era eras ar aging transaction transactions '
                 'detail export billing claims claim denial denials collections production procedure summary ledger')
-FOOTER = ('lines with no visit number and no date, such as totals and printed-by lines, and lines with only one cell '
-          'filled')
+FOOTER = ('lines that fill fewer than half of the columns most lines fill, such as totals and printed-by lines, and '
+          'lines with only one cell filled')
 FREE_TEXT = 'free text, which can hold names'
 NAME_FIELD = 'a name or person field'
 DATEPART = W('month mo week wk day quarter qtr period')
@@ -407,8 +408,10 @@ def words_of(text):
 
 
 def name_words(text):
-    """The words of a name cell that can be a name: two or more letters, and not a flag or a relationship (Y, No,
-    Self, Mother), so a cell of flags or a phone number gives none."""
+    """The words of a name cell that show it holds a name: two or more letters, and not a flag or a relationship (Y,
+    No, Self, Mother). A column feeds the name check only when one of its cells gives such a word, and then every word
+    of two or more letters in it feeds the check, so a patient named Son or Self is still hidden. A header with a name
+    word (Last Name, Patient Nm) always feeds it."""
     return [w for w in words_of(text) if len(w) >= 2 and w not in NOT_A_NAME]
 
 
@@ -424,15 +427,18 @@ def safe_label(stem):
     return '-'.join([w.lower() for w in re.findall(r'[A-Za-z]+', stem) if w.lower() in LABEL_WORDS][:3]) or 'export'
 
 
-def data_row(row, codes, dates):
-    """A data row has two or more cells filled and, when the file has a visit number or date column, a visit number
-    (one with no space in it) or a readable date. A total, printed-by or report footer line has neither."""
+def main_columns(body):
+    """The columns that more than half the lines fill."""
+    width = len(body[0]) if body else 0
+    return [i for i in range(width) if 2 * sum(1 for r in body if not is_blank(r[i])) > len(body)]
+
+
+def data_row(row, main):
+    """A data row has two or more cells filled and fills at least half of the columns most lines fill. A total,
+    printed-by or report footer line fills fewer, and a line under a grouped visit fills them all."""
     if sum(1 for c in row if not is_blank(c)) <= 1:
         return False
-    if not codes and not dates:
-        return True
-    return (any(not is_blank(row[i]) and not re.search('[ \t]', row[i][0].strip()) for i in codes)
-            or any(parse_date(row[i]) is not None for i in dates))
+    return 2 * sum(1 for i in main if not is_blank(row[i])) >= len(main)
 
 
 def self_pay(text, counts):
@@ -462,11 +468,6 @@ def capitals(text, hide):
         out.append(hide() if len(letters) >= 2 and w != w.lower() and not (first and title) else w)
         at, first = m.end(), False
     return ''.join(out) + text[at:]
-
-
-def date_column(cells):
-    filled = [c for c in cells if not is_blank(c)]
-    return bool(filled) and 5 * sum(1 for c in filled if parse_date(c) is not None) >= 4 * len(filled)
 
 
 def scrub(cell, counts, amounts=False, names=None, runs=True, short=False):
@@ -528,10 +529,9 @@ def run(filename, data, overrides=None, seed=None):
         headers.append(name if seen[name] == 1 else '%s (%d)' % (name, seen[name]))
     body = [r + [('', None)] * (width - len(r)) for r in rows[h + 1:]]
     body = [r for r in body if not all(is_blank(c) for c in r)]
-    codes = [i for i, n in enumerate(headers) if classify(n)[0] == 'code']
-    dates = [i for i, n in enumerate(headers) if classify(n)[0] == 'year' or date_column([r[i] for r in body])]
-    footers = sum(1 for r in body if not data_row(r, codes, dates))
-    body = [r for r in body if data_row(r, codes, dates)]
+    main = main_columns(body)
+    footers = sum(1 for r in body if not data_row(r, main))
+    body = [r for r in body if data_row(r, main)]
 
     cols = []
     for i, name in enumerate(headers):
@@ -556,7 +556,7 @@ def run(filename, data, overrides=None, seed=None):
         cols.append({'i': i, 'name': name, 'action': action, 'reason': reason, 'filled': len(filled),
                      'scan': auto == 'drop' and action == 'keep',
                      'runs': not (names_only(name) and classify(name)[1] == FREE_TEXT),
-                     'source': name_header(name), 'named': name_header(name) and any(name_words(c[0]) for c in filled),
+                     'named': name_header(name) and bool(set(tokens(name)) & NAME_HEAD or any(name_words(c[0]) for c in filled)),
                      'payer': action == 'keep' and classify(name)[1] == 'payer or plan details'})
 
     if seed is None:
@@ -595,10 +595,10 @@ def run(filename, data, overrides=None, seed=None):
 
     inline, missing_days, unreadable = {}, 0, {}
     out_rows = []
-    name_cols = [c['i'] for c in cols if c['source']]
+    name_cols = [c['i'] for c in cols if c['named']]
     for idx, r in enumerate(body):
         out = []
-        names = {w for i in name_cols for w in name_words(r[i][0])}
+        names = {w for i in name_cols for w in words_of(r[i][0]) if len(w) >= 2}
         for c in cols:
             cell, a = r[c['i']], c['action']
             if a == 'drop':

@@ -55,13 +55,14 @@ LONG_INT = re.compile(r'(?<![0-9.])[0-9]{6,}(?![0-9]*\.[0-9])')
 TOKEN = re.compile(r'[a-z0-9]{5,}')
 CODE_VALUE = re.compile(r'^[A-Z][0-9]*[0-9]{4,}$')
 PERSON_HDR = re.compile(r'patient|\bpt\b|dob|birth|ssn|social|phone|fax|e-?mail|address|street|city|zip|postal|'
-                        r'member|subscriber|insured|guarantor|(?:\b|policy)holder\b|responsible|mrn|chart|'
+                        r'member|subscriber|insured|guarantor|(?:\b|policy)holder\b|responsible|\brelative\b|\bspouse\b|'
+                        r'\bemergency\b|mrn|chart|'
                         r'policy|first|last|middle', re.I)
 ALLOWED_HDR = re.compile(r'payer|payor|provider|referring|rendering|facility|location|clinic|plan|insurance|ins\b', re.I)
 # a person other than the patient, which a payer word beside it doesn't excuse: Insurance Guarantor, Ins Insured
 OTHER_HDR = re.compile(r'guarantor|insured|subscriber|holder|responsible|relative|spouse|emergency|\bkin\b', re.I)
 PAYER_HDR = re.compile(r'payer|payor|insurance|\bins\b|plan|\bfin\b|financial|class|carrier', re.I)
-SELF_PAY_CELL = re.compile(r'\b(?:self|selfpay|cash)\b(?![\W_]+(?:funded|insured|insurance|fund|balance)\b)'
+SELF_PAY_CELL = re.compile(r'\b(?:self|selfpay|cash)\b(?![\W_]+(?:funded|insured|insurance|fund|balance|administered)\b)'
                            r'|\b(?:private|patient|pt)\b.*\b(?:pay|payment|responsibility|resp)\b', re.I)
 SELF_PAY_ONLY = re.compile(r'^[\W_]*(?:(?:self|selfpay|cash|private|patient|pt|pay|payment|responsibility|resp|guarantor|only)'
                            r'[\W_]*)+$', re.I)
@@ -105,21 +106,22 @@ def leak_check(name, data, deid_csv, record=None, seed=None):
     out = list(csv.reader(io.StringIO(deid_csv, newline='')))
     oh, orows = out[0], out[1:]
 
-    # A data row has two or more cells and, when the file has them, a visit number (a raw column that came out as
-    # codes, with no space in the value) or a date (a raw column of dates). Totals and footer lines have neither.
+    # A data line fills at least half of the columns that most lines fill, and two or more cells. Totals and footer
+    # lines fill fewer. Check 12 below asks a different question of the lines left out.
+    def has(c):
+        return bool(c[0].strip()) or c[1] is not None
+    busy = [i for i in range(len(rh)) if 2 * sum(1 for r in every if has(r[i])) > len(every)]
+
+    def is_data(r):
+        return sum(1 for c in r if has(c)) > 1 and 2 * sum(1 for i in busy if has(r[i])) >= len(busy)
+    footers = [r for r in every if not is_data(r)]
+    body = [r for r in every if is_data(r)]
     coded = [i for i, h in enumerate(rh) if h in oh and
              (lambda vals: bool(vals) and all(CODE_VALUE.match(v) for v in vals))(
                  [o[oh.index(h)].strip() for o in orows if oh.index(h) < len(o) and o[oh.index(h)].strip()])]
     dated = [i for i in range(len(rh)) if (lambda f: bool(f) and sum(1 for c in f if di.parse_date(c) is not None) >= 0.8 * len(f))(
-        [r[i] for r in every if r[i][0].strip() or r[i][1] is not None])]
-
-    def is_data(r):
-        if sum(1 for c in r if c[0].strip() or c[1] is not None) <= 1:
-            return False
-        return (not coded and not dated) or any(r[i][0].strip() and not re.search(r'[ \t]', r[i][0].strip()) for i in coded) \
-            or any(di.parse_date(r[i]) is not None for i in dated)
-    footers = [r for r in every if not is_data(r)]
-    body = [r for r in every if is_data(r)]
+        [r[i] for r in every if has(r[i])])]
+    paid = [i for i, h in enumerate(rh) if AMOUNT_HDR.search(h)]
     checks = []
 
     def check(label, failures, detail=''):
@@ -134,7 +136,7 @@ def leak_check(name, data, deid_csv, record=None, seed=None):
         vals = [o[j].strip() for o in orows if j < len(o) and o[j].strip()]
         return all(CODE_VALUE.match(v) or re.fullmatch(r'(19|20)[0-9]{2}|90\+|[0-9]{1,2}', v) for v in vals)
     bad_h = [h for j, h in enumerate(oh) if PERSON_HDR.search(h) and (not ALLOWED_HDR.search(h) or OTHER_HDR.search(h))
-             and not all_codes(j)]
+             and not AMOUNT_HDR.search(h) and not all_codes(j)]
     check('headers: no patient-level field kept in the clear (coded or year-only columns are fine)', len(bad_h), ', '.join(bad_h))
 
     # 3. raw values from every column that was NOT passed through verbatim must not reappear anywhere. Output rows
@@ -246,6 +248,11 @@ def leak_check(name, data, deid_csv, record=None, seed=None):
                     n += 1
                     cols.add(h)
     check('self-pay: no kept payer cell that says self pay holds more words', n, ', '.join(sorted(cols)))
+
+    # 12. no line left out as a total or footer holds a visit number, a date and an amount, as a payment line does
+    n = sum(1 for r in footers if any(has(r[i]) for i in coded) and any(di.parse_date(r[i]) is not None for i in dated)
+            and any(MONEY.match(r[i][0].strip()) or re.fullmatch(r'-?[0-9]+', r[i][0].strip()) for i in paid))
+    check('left out: no line left out as a total or footer holds a visit number, a date and an amount', n)
 
     if record is not None:
         # 10. the copy and the record are the same whatever the raw file is called

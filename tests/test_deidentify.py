@@ -123,7 +123,7 @@ def test_nextgen_report_as_is():
     assert len(rows) == 40 and not any('Total' in ''.join(r) for r in rows), 'the grand total and footer rows are left out'
     record = pick(f, '-deid-record.txt')
     assert '- Tran Dt: dropped (a second date.' in record
-    assert '2 rows under it left out (lines with no visit number and no date, such as totals' in record
+    assert '2 rows under it left out (lines that fill fewer than half of the columns most lines fill, such as totals' in record
     key = table(pick(f, '-visit-code-key.csv'))
     assert len(key) == 1 + 40 and key[0] == ['column', 'original value', 'visit code']
 
@@ -520,8 +520,8 @@ def test_22_total_and_footer_rows_are_left_out():
     assert not re.search('QUELLWRIGHT|Tavisholt|Total|Printed|Page', text)
     assert 'Page' not in key and len(table(key)) == 1 + 8
     assert 'Rows: 8, under the header row. 0 rows above it left out (report titles). 5 rows under it left out ' \
-           '(lines with no visit number and no date, such as totals and printed-by lines, and lines with only one ' \
-           'cell filled).' in rec
+           '(lines that fill fewer than half of the columns most lines fill, such as totals and printed-by lines, and ' \
+           'lines with only one cell filled).' in rec
 
 
 def short_file():
@@ -684,7 +684,7 @@ NEW_CASES = {'selfpay': (selfpay_file, {}), 'typed3': (lambda: typed_file(3), {}
              'second': (second_file, {'Notes': 'keep', 'Emergency': 'keep'}),
              'sheet': (lambda: ('Zorvia statement.xlsx', _xlsx_with_sheet('QUELLWRIGHT Z')), {'Notes': 'keep'}),
              'flags': (lambda: mostly_flags_file(), {'Notes': 'keep'}), 'funded': (lambda: funded_file()[:2], {}),
-             'printed': (lambda: printed_file(), {'Claim Status': 'keep'}),
+             'printed': (lambda: printed_file(), {'Claim Status': 'keep'}), 'grouped': (lambda: grouped_file(), {}),
              'filename': (lambda: ('QUELLWRIGHT ZORVIA cpt payment report.csv', SAMPLE_CSV.read_bytes()), {'Remark': 'keep'})}
 
 
@@ -852,3 +852,62 @@ def test_r1_long_payer_names_stay_in_a_short_file(n_rows):
     lines = ['Enc#,Payer Name,Fin Class,Pay Amt'] + ['%d,%s,Commercial plan,10.00' % (9100 + n, payers[n]) for n in range(n_rows)]
     out = table(pick(di.run('long.csv', ('\n'.join(lines) + '\n').encode(), None, 3), '-deidentified.csv'))
     assert out[0] == ['Enc#', 'Payer Name', 'Fin Class', 'Pay Amt']
+
+
+# ---------- round 2 review of the branch. Every name and row is made up. ----------
+NG = 'Enc#,Payer Name,DOS,CPT,Billed Amt,Aprv Amt,Alwd Amt,Tran Dt,Pay Amt,Source,Sv It Desc,Unit Price,Fin Class,Enc Referring'
+
+
+def grouped_file():
+    """A grouped report: the visit number and dates print once per visit and are blank on the lines under it."""
+    lines = [NG]
+    for n in range(30):
+        top = n % 3 == 0
+        lines.append('%s,SAMPLE PLAN A,%s,99213,225.00,130.10,130.10,%s,130.10,ERA,OFFICE VISIT,225.00,Commercial,SAMPLE PROVIDER ONE MD'
+                     % (5500 + n if top else '', '01/%02d/2026' % (n + 1) if top else '', '02/%02d/2026' % (n % 27 + 1) if top else ''))
+    return 'grouped.csv', ('\n'.join(lines) + '\n').encode()
+
+
+def test_r2_grouped_report_keeps_every_line():
+    name, data = grouped_file()
+    f = di.run(name, data, None, 3)
+    assert len(table(pick(f, '-deidentified.csv'))) == 1 + 30
+    assert 'under it left out' not in pick(f, '-deid-record.txt')
+
+
+@pytest.mark.parametrize('head,row,blank_every', [
+    ('Payer Name,Payer ID,CPT,Units,Billed Amt,Paid Amt', 'SAMPLE PLAN A,%s,99213,1,40.00,30.00', 4),
+    ('Payer Name,CPT,Paid Amt,Check #', 'SAMPLE PLAN A,99213,30.00,%s', 2)])
+def test_r2_a_summary_with_a_sometimes_blank_number_keeps_every_line(head, row, blank_every):
+    lines = [head] + [row % ('' if n % blank_every == 0 else str(70000 + n)) for n in range(40)]
+    f = di.run('summary.csv', ('\n'.join(lines) + '\n').encode(), None, 3)
+    assert len(table(pick(f, '-deidentified.csv'))) == 1 + 40
+
+
+@pytest.mark.parametrize('footer', [',Printed by SAMPLE USER for TAVISHOLT AMBREL,12/02/2026,,,',
+                                    'Totals:,TAVISHOLT AMBREL,,,6750.00,', 'Printed:,SAMPLE USER TAVISHOLT,'])
+def test_r2_a_footer_with_a_date_or_a_label_in_the_visit_column_is_left_out(footer):
+    name, data = nextgen_file()
+    data = data.replace(b'\r\n\r\n', ('\r\n' + footer + '\r\n').encode(), 1)
+    text = pick(di.run(name, data, None, 7), '-deidentified.csv')
+    assert len(table(text)) == 1 + 40 and 'TAVISHOLT' not in text
+
+
+@pytest.mark.parametrize('head,cell', [('Patient Name', '"Son, Minh"'), ('Patient Name', '"SELF, ZORVIA"'),
+                                       ('Patient Name', '"No, Ambrel"'), ('Last Name,First Name', 'Son,Minh')])
+def test_r2_a_patient_named_like_a_flag_word_is_still_hidden(head, cell):
+    lines = ['Enc#,%s,Payer Name,Paid Amt,Notes' % head] + ['%d,%s,SAMPLE PLAN A,10.00,son self no called to pay' % (9600 + n, cell)
+                                                             for n in range(3)]
+    f = di.run('flagname.csv', ('\n'.join(lines) + '\n').encode(), {'Notes': 'keep'}, 3)
+    out = table(pick(f, '-deidentified.csv'))
+    got = {r[out[0].index('Notes')] for r in out[1:]}
+    word = cell.strip('"').split(',')[0].lower()
+    assert len(got) == 1 and word not in got.pop().split()
+    assert 'This row\'s patient name became [name]' in pick(f, '-deid-record.txt')
+
+
+def test_r2_self_administered_plans_stay():
+    lines = ['Enc#,Payer Name,DOS,Pay Amt'] + ['%d,%s,01/%02d/2026,10.00' % (9700 + n, ['Sample Self Administered Trust',
+                                               'SAMPLE SELF-ADMINISTERED PLAN'][n % 2], n + 1) for n in range(6)]
+    out = table(pick(di.run('admin.csv', ('\n'.join(lines) + '\n').encode(), None, 3), '-deidentified.csv'))
+    assert {r[1] for r in out[1:]} == {'Sample Self Administered Trust', 'SAMPLE SELF-ADMINISTERED PLAN'}

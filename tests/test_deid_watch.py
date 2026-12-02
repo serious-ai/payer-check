@@ -222,7 +222,7 @@ def test_a_person_header_beside_a_payer_word_is_caught(monkeypatch):
 
 def test_footer_text_kept_in_the_copy_is_caught(monkeypatch):
     data = nextgen_messy()
-    monkeypatch.setattr(di, 'data_row', lambda row, codes, dates: sum(1 for c in row if c[0].strip()) > 0)
+    monkeypatch.setattr(di, 'data_row', lambda row, main: sum(1 for c in row if c[0].strip()) > 0)
     deid = next(v for k, v in di.run('x.csv', data, None, 7).items() if k.endswith('-deidentified.csv'))
     monkeypatch.undo()
     ok, lines = dw.leak_check('x.csv', data, deid)
@@ -292,3 +292,27 @@ def test_round_one_shapes_pass(box):
     released = ''.join(p.read_text() for p in box['outbox'].iterdir())
     assert len(done) == 4 and all(ok for ok, _ in done), released
     assert 'TAVISHOLT' not in released and 'raw 40, totals and footer lines left out 0, output 40' in released
+
+
+# ---------- round 2 review of the branch ----------
+def test_grouped_reports_and_spouse_headers(box, monkeypatch):
+    sys.path.insert(0, str(ROOT / 'tests'))
+    import test_deidentify as T
+    box['gate'].write_text('armed\n')
+    drop(box, name='grouped cpt payment report.csv', data=T.grouped_file()[1])
+    (res,) = dw.run_once(box, seed=3)
+    assert res[0] is True, ''.join(p.read_text() for p in box['outbox'].iterdir())
+    data = b'Enc#,Insurance Spouse,Pay Amt\n' + b''.join(b'%d,SAMPLE SPOUSE %d,10.00\n' % (100 + n, n) for n in range(25))
+    deid = next(v for k, v in di.run('x.csv', data, {'Insurance Spouse': 'keep'}, 7).items() if k.endswith('-deidentified.csv'))
+    ok, lines = dw.leak_check('x.csv', data, deid)
+    assert not ok and any('headers' in l for l in failed(lines)), failed(lines)
+
+
+def test_a_left_out_line_that_looks_like_data_blocks_the_run(monkeypatch):
+    sys.path.insert(0, str(ROOT / 'tests'))
+    import test_deidentify as T
+    name, data = T.nextgen_file()
+    data = data.replace(b'\r\n\r\n', b'\r\n5599999,,12/01/2025,,,,,,130.10,ERA,,,,\r\n', 1)    # a sparse payment line
+    deid = next(v for k, v in di.run(name, data, None, 7).items() if k.endswith('-deidentified.csv'))
+    ok, lines = dw.leak_check(name, data, deid)
+    assert not ok and any('left out' in l for l in failed(lines)), lines
