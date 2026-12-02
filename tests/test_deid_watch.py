@@ -317,3 +317,30 @@ def test_a_left_out_line_that_looks_like_data_blocks_the_run(monkeypatch):
     deid = next(v for k, v in di.run(name, data, None, 7).items() if k.endswith('-deidentified.csv'))
     ok, lines = dw.leak_check(name, data, deid)
     assert not ok and any('left out' in l for l in failed(lines)), lines
+
+
+# ---------- round 3 review: real lines left out as footers stop the run ----------
+def _blocked(data, name='x.csv'):
+    deid = next(v for k, v in di.run(name, data, None, 7).items() if k.endswith('-deidentified.csv'))
+    ok, lines = dw.leak_check(name, data, deid)
+    return not ok and any('left out' in l for l in failed(lines))
+
+
+def test_a_real_line_with_no_visit_number_blocks_the_run():
+    rows = ['%s,%s,99213,1,40.00,30.00' % ('SELF PAY' if n in (5, 20) else 'SAMPLE PLAN A', '' if n in (5, 20) else str(70000 + n))
+            for n in range(40)]
+    assert _blocked(('Payer Name,Payer ID,CPT,Units,Billed Amt,Paid Amt\n' + '\n'.join(rows) + '\n').encode())
+
+
+def test_a_sparse_second_payment_line_blocks_the_run():
+    sys.path.insert(0, str(ROOT / 'tests'))
+    import test_deidentify as T
+    name, data = T.nextgen_file()
+    data = data.replace(b'\r\n\r\n', b'\r\n' + b''.join(b',,,,,,,%02d/15/2026,20.00,ERA,,,,\r\n' % (n + 1) for n in range(10)), 1)
+    assert _blocked(data, name)
+
+
+def test_a_narrow_footer_that_fills_half_the_columns_blocks_the_run():
+    lines = ['Enc#,Payer Name,Pay Amt,Fin Class'] + ['%d,SAMPLE PLAN A,30.00,Commercial' % (9800 + n) for n in range(12)]
+    lines.append(',Prepared for TAVISHOLT AMBREL,300.00,')
+    assert _blocked(('\n'.join(lines) + '\n').encode())

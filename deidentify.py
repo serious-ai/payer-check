@@ -572,7 +572,7 @@ def run(filename, data, overrides=None, seed=None):
         cols.append({'i': i, 'name': name, 'action': action, 'reason': reason, 'filled': len(filled),
                      'scan': auto == 'drop' and action == 'keep',
                      'runs': not (names_only(name) and classify(name)[1] == FREE_TEXT),
-                     'named': name_header(name) and bool(set(tokens(name)) & NAME_HEAD or any(name_words(c[0]) for c in filled)),
+                     'named': name_header(name) and bool((set(tokens(name)) & NAME_HEAD and filled) or any(name_words(c[0]) for c in filled)),
                      'payer': action == 'keep' and classify(name)[1] == 'payer or plan details'})
 
     if seed is None:

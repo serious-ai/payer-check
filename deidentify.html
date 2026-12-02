@@ -172,7 +172,7 @@ ul.plain li{margin:0 0 10px}
 <p class="eyebrow">What it does</p>
 <h2>Safe Harbor, column by column</h2>
 <ul class="plain">
-<li><b>Total and footer lines</b> are left out: a line that fills fewer than half of the columns most lines fill, like a grand total or a printed-by line, and any line with only one cell filled. The record counts them.</li>
+<li><b>Total and footer lines</b> are left out: a line that fills fewer than half of the columns most lines fill, like a grand total or a printed-by line, and any line with only one cell filled. A real line with few cells filled can be left out too, so check the count the record gives before sending.</li>
 <li><b>Account, encounter, claim and member numbers</b> become random codes. A code isn't made from anything about the patient, and the same number always gets the same code, so lines from one visit stay together.</li>
 <li><b>Every date</b> becomes its year. When a report has a service date and a payment date, the days between them are worked out first and added as a column.</li>
 <li><b>Names, addresses, phone numbers and birth dates</b> are dropped, and so is another person named beside a payer word, like Insurance Guarantor or Ins Insured. Ages over 89 show as 90+.</li>
@@ -646,7 +646,7 @@ ul.plain li{margin:0 0 10px}
         var auto = action;
         if (Object.prototype.hasOwnProperty.call(overrides, name)) { action = overrides[name]; reason = 'set by hand'; }
         var first = filled.length ? filled[0] : null;
-        return { i: i, name: name, action: action, auto: auto, reason: reason, filled: filled.length, scan: auto === 'drop' && action === 'keep', runs: !(namesOnly(name) && classify(name)[1] === FREE_TEXT), named: nameHeader(name) && (hits(tokens(name), NAME_HEAD).length > 0 || filled.some(function (c) { return nameWords(c[0]).length > 0; })), payer: action === 'keep' && classify(name)[1] === 'payer or plan details', example: !first ? '' : first[1] !== null ? new Date(first[1] * 864e5).toISOString().slice(0, 10) : first[0] };
+        return { i: i, name: name, action: action, auto: auto, reason: reason, filled: filled.length, scan: auto === 'drop' && action === 'keep', runs: !(namesOnly(name) && classify(name)[1] === FREE_TEXT), named: nameHeader(name) && ((hits(tokens(name), NAME_HEAD).length > 0 && filled.length > 0) || filled.some(function (c) { return nameWords(c[0]).length > 0; })), payer: action === 'keep' && classify(name)[1] === 'payer or plan details', example: !first ? '' : first[1] !== null ? new Date(first[1] * 864e5).toISOString().slice(0, 10) : first[0] };
       });
 
       if (seed === undefined || seed === null) seed = randomSeed();   /* the page keeps one per chosen file, so codes hold across changes */

@@ -256,10 +256,14 @@ def leak_check(name, data, deid_csv, record=None, seed=None):
                     cols.add(h)
     check('self-pay: no kept payer cell that says self pay holds more words', n, ', '.join(sorted(cols)))
 
-    # 12. no line left out as a total or footer holds a visit number, a date and an amount, as a payment line does
-    n = sum(1 for r in footers if any(has(r[i]) for i in coded) and any(di.parse_date(r[i]) is not None for i in dated)
-            and any(MONEY.match(r[i][0].strip()) or re.fullmatch(r'-?[0-9]+', r[i][0].strip()) for i in paid))
-    check('left out: no line left out as a total or footer holds a visit number, a date and an amount', n)
+    # 12. no line left out as a total or footer looks like a real line: one holding a date and an amount, as a
+    # payment line does, or one filling at least half of the columns most lines fill. Either stops the run, so a real
+    # line can't be dropped from a released copy without a person looking.
+    n = sum(1 for r in footers if sum(1 for c in r if has(c)) > 1 and (
+        (any(di.parse_date(r[i]) is not None for i in dated)
+         and any(MONEY.match(r[i][0].strip()) or re.fullmatch(r'-?[0-9]+', r[i][0].strip()) for i in paid))
+        or 2 * sum(1 for i in busy if has(r[i])) >= len(busy)))
+    check('left out: no line left out as a total or footer holds a date and an amount or fills most columns', n)
 
     if record is not None:
         # 10. the copy and the record are the same whatever the raw file is called
