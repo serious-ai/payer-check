@@ -222,7 +222,7 @@ def test_a_person_header_beside_a_payer_word_is_caught(monkeypatch):
 
 def test_footer_text_kept_in_the_copy_is_caught(monkeypatch):
     data = nextgen_messy()
-    monkeypatch.setattr(di, 'summary_row', lambda row: False)
+    monkeypatch.setattr(di, 'data_row', lambda row, codes, dates: sum(1 for c in row if c[0].strip()) > 0)
     deid = next(v for k, v in di.run('x.csv', data, None, 7).items() if k.endswith('-deidentified.csv'))
     monkeypatch.undo()
     ok, lines = dw.leak_check('x.csv', data, deid)
@@ -245,7 +245,7 @@ def test_a_file_name_or_sheet_name_in_the_outputs_is_caught(monkeypatch):
     sys.path.insert(0, str(ROOT / 'tests'))
     from test_deidentify import _xlsx_with_sheet
     x = _xlsx_with_sheet('QUELLWRIGHT Z')
-    monkeypatch.setattr(di, 'run', lambda n, d, o=None, s=None: {k: v + ' QUELLWRIGHT Z' if k.endswith('.txt') else v
+    monkeypatch.setattr(di, 'run', lambda n, d, o=None, s=None: {k: v + di.read_xlsx(d)[1] if k.endswith('.txt') else v
                                                                 for k, v in real(n, d, o, s).items()})
     files = di.run('report.xlsx', x, None, 7)
     ok, lines = dw.leak_check('report.xlsx', x, next(v for k, v in files.items() if k.endswith('-deidentified.csv')),
@@ -263,3 +263,32 @@ def test_a_clean_xlsx_with_a_named_sheet_passes(box):
     assert res[0] is True, released
     assert not re.search('QUELLWRIGHT|ZORVIA', released, re.I)
     assert 'PASS  file name' in released and 'PASS  sheet name' in released
+
+
+# ---------- round 1 review of the branch ----------
+@pytest.mark.parametrize('sheet', ['Charges and Payments', 'Report for Practice', 'Export File', 'All Dates', 'Year End Report'])
+def test_a_clean_workbook_with_ordinary_sheet_words_passes(box, sheet):
+    sys.path.insert(0, str(ROOT / 'tests'))
+    from test_deidentify import _xlsx_with_sheet
+    box['gate'].write_text('armed\n')
+    drop(box, name='cpt payment report.xlsx', data=_xlsx_with_sheet(sheet))
+    (res,) = dw.run_once(box, seed=3)
+    assert res[0] is True, ''.join(p.read_text() for p in box['outbox'].iterdir())
+
+
+def test_round_one_shapes_pass(box):
+    sys.path.insert(0, str(ROOT / 'tests'))
+    import test_deidentify as T
+    box['gate'].write_text('armed\n')
+    drop(box, name='funded cpt payment report.csv', data=T.funded_file()[1])
+    drop(box, name='printed cpt payment report.csv', data=T.printed_file()[1])
+    rvu = b'Enc#,DOS,Relative Value Units,Stakeholder Count,Pay Amt\n' + b''.join(
+        b'%d,01/%02d/2026,1.5,2,10.00\n' % (100 + n, n + 1) for n in range(25))
+    drop(box, name='rvu cpt payment report.csv', data=rvu)
+    name, data = T.nextgen_file()
+    drop(box, name='prepared cpt payment report.csv',
+         data=data.replace(b'\r\n\r\n', b'\r\n,Prepared for TAVISHOLT AMBREL,,,6750.00,,,,3903.00,,,,,\r\n', 1))
+    done = dw.run_once(box, seed=3)
+    released = ''.join(p.read_text() for p in box['outbox'].iterdir())
+    assert len(done) == 4 and all(ok for ok, _ in done), released
+    assert 'TAVISHOLT' not in released and 'raw 40, totals and footer lines left out 0, output 40' in released

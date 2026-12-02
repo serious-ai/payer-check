@@ -123,7 +123,7 @@ def test_nextgen_report_as_is():
     assert len(rows) == 40 and not any('Total' in ''.join(r) for r in rows), 'the grand total and footer rows are left out'
     record = pick(f, '-deid-record.txt')
     assert '- Tran Dt: dropped (a second date.' in record
-    assert '2 rows under it left out (totals, page and printed-by lines' in record
+    assert '2 rows under it left out (lines with no visit number and no date, such as totals' in record
     key = table(pick(f, '-visit-code-key.csv'))
     assert len(key) == 1 + 40 and key[0] == ['column', 'original value', 'visit code']
 
@@ -520,7 +520,8 @@ def test_22_total_and_footer_rows_are_left_out():
     assert not re.search('QUELLWRIGHT|Tavisholt|Total|Printed|Page', text)
     assert 'Page' not in key and len(table(key)) == 1 + 8
     assert 'Rows: 8, under the header row. 0 rows above it left out (report titles). 5 rows under it left out ' \
-           '(totals, page and printed-by lines, and lines with only one cell filled).' in rec
+           '(lines with no visit number and no date, such as totals and printed-by lines, and lines with only one ' \
+           'cell filled).' in rec
 
 
 def short_file():
@@ -682,6 +683,8 @@ NEW_CASES = {'selfpay': (selfpay_file, {}), 'typed3': (lambda: typed_file(3), {}
              'short': (lambda: short_file()[:2], {'Remark': 'keep', 'Payer Name': 'keep'}),
              'second': (second_file, {'Notes': 'keep', 'Emergency': 'keep'}),
              'sheet': (lambda: ('Zorvia statement.xlsx', _xlsx_with_sheet('QUELLWRIGHT Z')), {'Notes': 'keep'}),
+             'flags': (lambda: mostly_flags_file(), {'Notes': 'keep'}), 'funded': (lambda: funded_file()[:2], {}),
+             'printed': (lambda: printed_file(), {'Claim Status': 'keep'}),
              'filename': (lambda: ('QUELLWRIGHT ZORVIA cpt payment report.csv', SAMPLE_CSV.read_bytes()), {'Remark': 'keep'})}
 
 
@@ -759,3 +762,93 @@ def test_cli_writes_three_files(tmp_path):
                                                           'cpt-payment-report-deidentified.csv',
                                                           'cpt-payment-report-visit-code-key.csv']
     assert 'Share only the -deidentified.csv' in r.stdout
+
+
+# ---------- round 1 review of the branch. Every name and row is made up. ----------
+def mostly_flags_file(header='Guarantor'):
+    lines = ['Enc#,Patient Name,%s,Payer Name,Paid Amt,Notes' % header]
+    for n in range(10):
+        named = n % 3 == 0
+        lines.append('%d,"Pirrowyn, Ilsevy",%s,SAMPLE PLAN A,10.00,%s' % (
+            8600 + n, 'ZORVIA QUELLWRIGHT' if named else ('Mother' if 'Contact' in header else 'SELF'),
+            'zorvia quellwright paid' if named else 'paid'))
+    return 'flags.csv', ('\n'.join(lines) + '\n').encode()
+
+
+@pytest.mark.parametrize('header', ['Guarantor', 'Emergency Contact'])
+def test_r1_a_name_column_that_is_mostly_flags_still_feeds_the_check(header):
+    name, data = mostly_flags_file(header)
+    f = di.run(name, data, {'Notes': 'keep'}, 3)
+    out = table(pick(f, '-deidentified.csv'))
+    assert {r[out[0].index('Notes')] for r in out[1:]} == {'[name] [name] paid', 'paid'}
+    assert 'This row\'s patient name became [name]' in pick(f, '-deid-record.txt')
+
+
+def test_r1_a_name_header_with_a_free_text_word_still_feeds_the_check():
+    lines = ['Enc#,Patient Name Info,Notes'] + ['%d,"QUELLWRIGHT, ZORVIA",zorvia paid' % (8700 + n) for n in range(3)]
+    f = di.run('info.csv', ('\n'.join(lines) + '\n').encode(), {'Notes': 'keep'}, 3)
+    out = table(pick(f, '-deidentified.csv'))
+    assert {r[out[0].index('Notes')] for r in out[1:]} == {'[name] paid'}
+
+
+def funded_file():
+    lines = ['Enc#,Payer Name,DOS,CPT,Pay Amt,Fin Class']
+    payers = ['SAMPLE SELF FUNDED PLAN', 'Sample Self-Insured Schools Trust', 'SAMPLE EMPLOYERS SELF INSURED',
+              'Sample Cash Balance Health']
+    for n in range(40):
+        lines.append('%d,%s,01/%02d/2026,99213,40.00,%s' % (8800 + n, payers[n % 4], n % 27 + 1,
+                                                          ['Self Insured', 'Self Funded'][n % 2]))
+    return 'funded.csv', ('\n'.join(lines) + '\n').encode(), payers
+
+
+def test_r1_self_funded_and_self_insured_payers_stay():
+    name, data, payers = funded_file()
+    out = table(pick(di.run(name, data, None, 3), '-deidentified.csv'))
+    assert {r[out[0].index('Payer Name')] for r in out[1:]} == set(payers)
+    assert {r[out[0].index('Fin Class')] for r in out[1:]} == {'Self Insured', 'Self Funded'}
+
+
+def printed_file():
+    """Full data rows whose status or note starts like a footer word. Sample data."""
+    lines = ['Enc#,Payer Name,DOS,CPT,Billed Amt,Pay Amt,Claim Status,Sv It Desc']
+    status = ['Printed', 'Paid', 'Total', 'Page 2']
+    desc = ['SUBTOTAL COLECTOMY', 'PRINTED RECORDS FEE', 'Printed statement and mailed', 'OFFICE VISIT']
+    for n in range(40):
+        lines.append('%d,SAMPLE PLAN A,01/%02d/2026,99213,40.00,30.00,%s,%s' % (8900 + n, n % 27 + 1, status[n % 4], desc[n % 4]))
+    return 'printed.csv', ('\n'.join(lines) + '\n').encode()
+
+
+def test_r1_data_rows_that_start_like_a_footer_stay():
+    name, data = printed_file()
+    f = di.run(name, data, None, 3)
+    assert len(table(pick(f, '-deidentified.csv'))) == 1 + 40
+    assert 'under it left out' not in pick(f, '-deid-record.txt')
+
+
+@pytest.mark.parametrize('footer', [',Prepared for TAVISHOLT AMBREL,,,6750.00,,,,3903.00,,,,,',
+                                    ',TOTAL PAYMENTS TAVISHOLT AMBREL,,,6750.00,,,,3903.00,,,,,',
+                                    ',Payer Total SAMPLE PLAN A TAVISHOLT,,,6750.00,,,,,,,,,',
+                                    ',Report generated by SAMPLE USER for TAVISHOLT AMBREL,,,,,,,,,,,,x'])
+def test_r1_a_footer_with_other_wording_is_left_out(footer):
+    name, data = nextgen_file()
+    data = data.replace(b'\r\n\r\n', ('\r\n' + footer + '\r\n').encode(), 1)
+    f = di.run(name, data, None, 7)
+    text = pick(f, '-deidentified.csv')
+    assert len(table(text)) == 1 + 40 and 'TAVISHOLT' not in text
+
+
+def test_r1_short_numbers_after_a_dot_or_in_a_pair_go():
+    lines = ['Enc#,Remark', '9000,"acct.44172, zips 93101,93102, $45000 and 45000.00, 0.12345"']
+    f = di.run('pair.csv', ('\n'.join(lines) + '\n').encode(), {'Remark': 'keep'}, 3)
+    out = table(pick(f, '-deidentified.csv'))
+    assert out[1][1] == 'acct.[number], zips [number],[number], $45000 and 45000.00, 0.12345'
+
+
+@pytest.mark.parametrize('n_rows', [3, 6])
+def test_r1_long_payer_names_stay_in_a_short_file(n_rows):
+    payers = ['Sample Health Plan of the Central Valley', 'Sample Workers Compensation Insurance Fund',
+              'Sample Medicare Advantage Prescription Plan', 'Sample Dental and Vision Benefit Trust',
+              'Sample Employers Health Coalition Plan', 'Sample Behavioral Health Partners Network']
+    lines = ['Enc#,Payer Name,Fin Class,Pay Amt'] + ['%d,%s,Commercial plan,10.00' % (9100 + n, payers[n]) for n in range(n_rows)]
+    out = table(pick(di.run('long.csv', ('\n'.join(lines) + '\n').encode(), None, 3), '-deidentified.csv'))
+    assert out[0] == ['Enc#', 'Payer Name', 'Fin Class', 'Pay Amt']

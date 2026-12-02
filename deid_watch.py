@@ -18,9 +18,9 @@ raw file is left untouched in the inbox. That keeps BAA section 4.4 in the tool,
 What leaves ~/PHI-Work: the de-identified copy, its record, and a leak-check report that holds counts and column
 headers only, never a cell value. Output files are named by run time and words from a fixed list, so a raw file
 name can't carry a patient name into the outbox, and the leak check confirms the copy and record are the same
-whatever the file is called and hold no word of the first sheet's name.
+whatever the file and its first sheet are called.
 """
-import argparse, csv, hashlib, io, os, re, secrets, shutil, subprocess, sys, time
+import argparse, csv, hashlib, io, os, re, secrets, shutil, subprocess, sys, time, zipfile
 from datetime import datetime
 from pathlib import Path
 
@@ -55,16 +55,16 @@ LONG_INT = re.compile(r'(?<![0-9.])[0-9]{6,}(?![0-9]*\.[0-9])')
 TOKEN = re.compile(r'[a-z0-9]{5,}')
 CODE_VALUE = re.compile(r'^[A-Z][0-9]*[0-9]{4,}$')
 PERSON_HDR = re.compile(r'patient|\bpt\b|dob|birth|ssn|social|phone|fax|e-?mail|address|street|city|zip|postal|'
-                        r'member|subscriber|insured|guarantor|holder|responsible|relative|spouse|emergency|mrn|chart|'
+                        r'member|subscriber|insured|guarantor|(?:\b|policy)holder\b|responsible|mrn|chart|'
                         r'policy|first|last|middle', re.I)
 ALLOWED_HDR = re.compile(r'payer|payor|provider|referring|rendering|facility|location|clinic|plan|insurance|ins\b', re.I)
 # a person other than the patient, which a payer word beside it doesn't excuse: Insurance Guarantor, Ins Insured
 OTHER_HDR = re.compile(r'guarantor|insured|subscriber|holder|responsible|relative|spouse|emergency|\bkin\b', re.I)
 PAYER_HDR = re.compile(r'payer|payor|insurance|\bins\b|plan|\bfin\b|financial|class|carrier', re.I)
-SELF_PAY_CELL = re.compile(r'\b(?:self|selfpay|cash)\b|\b(?:private|patient|pt)\b.*\b(?:pay|payment|responsibility|resp)\b', re.I)
+SELF_PAY_CELL = re.compile(r'\b(?:self|selfpay|cash)\b(?![\W_]+(?:funded|insured|insurance|fund|balance)\b)'
+                           r'|\b(?:private|patient|pt)\b.*\b(?:pay|payment|responsibility|resp)\b', re.I)
 SELF_PAY_ONLY = re.compile(r'^[\W_]*(?:(?:self|selfpay|cash|private|patient|pt|pay|payment|responsibility|resp|guarantor|only)'
                            r'[\W_]*)+$', re.I)
-SHEET_GENERIC = {'sheet', 'sheets', 'page', 'data', 'table', 'export', 'report'}
 
 
 def raw_table(name, data):
@@ -86,22 +86,40 @@ def table_of(rows):
     return headers, body
 
 
-def word_set(text):
-    return set(re.findall(r'[^\W\d_]+', text.lower()))
+def neutral_sheet(data):
+    """The same workbook with its first sheet renamed Sheet1."""
+    src, buf = zipfile.ZipFile(io.BytesIO(data)), io.BytesIO()
+    with zipfile.ZipFile(buf, 'w', zipfile.ZIP_DEFLATED) as out:
+        for info in src.infolist():
+            b = src.read(info.filename)
+            if info.filename == 'xl/workbook.xml':
+                b = re.sub(rb'(<(?:[A-Za-z0-9_]+:)?sheet\b[^>]*?\bname\s*=\s*)(?:"[^"]*"|\'[^\']*\')', rb'\1"Sheet1"', b, count=1)
+            out.writestr(info, b)
+    return buf.getvalue()
 
 
 def leak_check(name, data, deid_csv, record=None, seed=None):
     """Returns (passed, report lines). Report lines hold counts and column headers only. With the record and the
     seed the copy was made with, it also checks that neither depends on the file name or holds the sheet name."""
-    if data[:2] == b'PK':
-        raw, sheet = di.read_xlsx(data)
-    else:
-        raw, sheet = di.read_csv(data), None
-    rh, every = table_of(raw)
-    footers = [r for r in every if di.summary_row(r)]       # totals and footer lines, which the copy leaves out
-    body = [r for r in every if not di.summary_row(r)]
+    rh, every = raw_table(name, data)
     out = list(csv.reader(io.StringIO(deid_csv, newline='')))
     oh, orows = out[0], out[1:]
+
+    # A data row has two or more cells and, when the file has them, a visit number (a raw column that came out as
+    # codes, with no space in the value) or a date (a raw column of dates). Totals and footer lines have neither.
+    coded = [i for i, h in enumerate(rh) if h in oh and
+             (lambda vals: bool(vals) and all(CODE_VALUE.match(v) for v in vals))(
+                 [o[oh.index(h)].strip() for o in orows if oh.index(h) < len(o) and o[oh.index(h)].strip()])]
+    dated = [i for i in range(len(rh)) if (lambda f: bool(f) and sum(1 for c in f if di.parse_date(c) is not None) >= 0.8 * len(f))(
+        [r[i] for r in every if r[i][0].strip() or r[i][1] is not None])]
+
+    def is_data(r):
+        if sum(1 for c in r if c[0].strip() or c[1] is not None) <= 1:
+            return False
+        return (not coded and not dated) or any(r[i][0].strip() and not re.search(r'[ \t]', r[i][0].strip()) for i in coded) \
+            or any(di.parse_date(r[i]) is not None for i in dated)
+    footers = [r for r in every if not is_data(r)]
+    body = [r for r in every if is_data(r)]
     checks = []
 
     def check(label, failures, detail=''):
@@ -235,11 +253,14 @@ def leak_check(name, data, deid_csv, record=None, seed=None):
         same = (next(v for k, v in neutral.items() if k.endswith('-deidentified.csv')) == deid_csv and
                 next(v for k, v in neutral.items() if k.endswith('-deid-record.txt')) == record)
         check('file name: the copy and the record are the same whatever the raw file is called', 0 if same else 1)
-        # 11. no word of the first sheet's name, unless it is also a column header or kept text, or a generic word
-        allowed = di.LABEL_WORDS | SHEET_GENERIC | {w for h in rh for w in word_set(h)} | {w for v in kept_vals for w in word_set(v)}
-        sheet_words = {w for w in word_set(sheet or '') if len(w) >= 3} - allowed
-        n = sum(1 for text in [deid_csv, record] if word_set(text) & sheet_words)
-        check('sheet name: no word of it appears in the copy or the record (%d words checked)' % len(sheet_words), n)
+        # 11. the same whatever the first sheet is called
+        if data[:2] == b'PK':
+            other = di.run('export.xlsx', neutral_sheet(data), None, seed)
+            same = (next(v for k, v in other.items() if k.endswith('-deidentified.csv')) == deid_csv and
+                    next(v for k, v in other.items() if k.endswith('-deid-record.txt')) == record)
+            check('sheet name: the copy and the record are the same whatever the first sheet is called', 0 if same else 1)
+        else:
+            check('sheet name: not an Excel file, so no sheet name', 0)
 
     passed = all(f == 0 for _, f, _ in checks)
     lines = ['%s  %s%s' % ('PASS' if f == 0 else 'FAIL (%s)' % format(f, ','), label,
