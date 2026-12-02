@@ -1,0 +1,80 @@
+name: review
+
+# Posts the `review` commit status on every pull request into main from a branch in this repo,
+# using main's copy of this file and of scripts/check_reviews.py. pull_request_target always runs
+# the default branch's workflow, so a pull request that edits the gate, the workflow or anything
+# else in scripts/ is still judged by main's version. The pull request's files are only read,
+# never run: its review files, out/ and its git history. A pull request into another branch, or
+# from a fork, gets no status from this job. Retargeting a pull request to main runs it again,
+# and other edits to a pull request (title, description) don't.
+#
+# A pending status (no review yet, or one older than the head commit) passes the job, so no
+# failure email goes out. A review that says changes needed, or any other problem, posts
+# failure and fails the job. Only a clean run posts success.
+#
+# What this can't stop: a workflow on any pushed branch, a pull request's own included, can post
+# a `review` status or run a job named `review`, since all of them come from GitHub Actions like
+# this job. The reviewer reads every change under .github/ first for that reason.
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, edited]
+
+jobs:
+  review-gate:
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.base.ref == github.event.repository.default_branch &&
+      (github.event.action != 'edited' || github.event.changes.base)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      statuses: write
+    steps:
+      - name: Main's copy of the gate
+        uses: actions/checkout@v4
+        with:
+          path: gate
+          persist-credentials: false
+      - name: The pull request's files and history, read only
+        uses: actions/checkout@v4
+        with:
+          path: pr
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Read the review with main's script
+        id: gate
+        env:
+          REVIEW_ROOT: pr
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set +e
+          out=$(python3 -I gate/scripts/check_reviews.py)
+          code=$?
+          set -e
+          stop=$(openssl rand -hex 16)
+          echo "::stop-commands::$stop"
+          printf '%s\n' "$out"
+          echo "::$stop::"
+          if [ "$code" -eq 0 ]; then
+            state=success; desc=$(printf '%s\n' "$out" | tail -n 1 | cut -c1-140)
+          elif [ -n "$out" ] && ! printf '%s\n' "$out" | grep -qvE ': (missing|no review)\. |, but .* changed since\. Re-run the reviewer\.$'; then
+            state=pending; desc="Waiting for a Fable review of ${PR_HEAD_SHA:0:7}"
+          else
+            state=failure; desc=$(printf '%s\n' "$out" | head -n 1 | cut -c1-120)
+            [ -n "$desc" ] || desc="check_reviews.py failed with no output, see the run log"
+          fi
+          echo "state=$state" >> "$GITHUB_OUTPUT"
+          printf 'desc=%s\n' "$(printf '%s' "$desc" | tr -d '\r\n')" >> "$GITHUB_OUTPUT"
+      - name: Post the review status
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+          STATE: ${{ steps.gate.outputs.state }}
+          DESC: ${{ steps.gate.outputs.desc }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/statuses/$SHA" -f state="$STATE" -f context=review \
+            -f description="$DESC" -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" >/dev/null
+          echo "review status on $SHA: $STATE"
+          [ "$STATE" != failure ]

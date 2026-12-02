@@ -9,19 +9,20 @@ in two shapes, each on only when its folder exists:
 - Pull requests (`reviews/` exists): the branch needs reviews/<branch>.md whose first line is
   "Verdict: ready" and which names the commit it reviewed on a "Reviewed: <40-character sha>"
   line. Only review files (reviews/, out/reviews/) may change after that commit, so a review
-  can't go stale. In GitHub the branch check runs on every pull request, whatever its head
-  branch is called, and a push reads no branch review (set PR_HEAD_SHA to the pull request's
-  head commit). A pull request that drops reviews/ while its base branch has it fails. Run
-  locally, it checks the current branch, and skips main, master and a detached HEAD.
+  can't go stale. In GitHub the branch check runs on every pull request into main from a branch
+  in this repo, whatever the branch is called (set PR_HEAD_SHA to the pull request's head
+  commit). A pull request that drops reviews/ while main has it fails. Run locally, it checks
+  the current branch, and skips main, master and a detached HEAD.
 
-A pull request runs its own copy of everything in scripts/ and .github/, this script and the
-workflow included, so one that edits any of it is judged by its own version. Its review is what
-catches that, so a reviewer reads any change to them first.
+In GitHub, .github/workflows/review.yml runs main's copy of this script against the pull
+request's files (REVIEW_ROOT), so a pull request that edits this script, the workflow or
+anything else in scripts/ is still judged by main's version. A workflow on any pushed branch
+can still post the `review` status itself, so a reviewer reads any change under .github/ first.
 
 On success it prints one line starting "reviews: ok, " that says what was read. The workflow
 posts that line as the `review` status.
 
-Run: python3 scripts/check_reviews.py
+Run: python3 scripts/check_reviews.py (REVIEW_ROOT=<folder> checks another checkout with this copy)
 """
 import os
 import re
@@ -29,7 +30,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-root = Path(__file__).resolve().parent.parent
+gate = Path(__file__).resolve().parent.parent
+root = Path(os.environ.get("REVIEW_ROOT") or gate).resolve()
 problems = []
 read = []
 
@@ -40,6 +42,8 @@ def git(*args):
 
 
 def first_lines(path):
+    if not path.resolve().is_relative_to(root):
+        return ["(points outside the repository)"]
     return path.read_text(encoding="utf-8").splitlines()
 
 
@@ -55,9 +59,15 @@ if out.is_dir():
     read.append(f"{len(outputs)} out/ file(s) with a ready review")
 
 in_ci = bool(os.environ.get("GITHUB_ACTIONS"))
-pull_request = in_ci and os.environ.get("GITHUB_EVENT_NAME") == "pull_request"
+pull_request = in_ci and os.environ.get("GITHUB_EVENT_NAME") in ("pull_request", "pull_request_target")
 base = os.environ.get("GITHUB_BASE_REF", "")
-if pull_request and not (root / "reviews").is_dir() and base and git("cat-file", "-e", f"origin/{base}:reviews") is not None:
+if root != gate:
+    # Main's copy judging a pull request's checkout: main itself is the base.
+    base = "main"
+    base_has_reviews = (gate / "reviews").is_dir()
+else:
+    base_has_reviews = bool(base) and git("cat-file", "-e", f"refs/remotes/origin/{base}:reviews") is not None
+if pull_request and not (root / "reviews").is_dir() and base_has_reviews:
     problems.append(f"reviews/ is gone on this pull request, but {base} has it. Restore the folder, since it turns the review check on.")
 
 if (root / "reviews").is_dir():
