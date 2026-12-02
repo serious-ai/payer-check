@@ -16,10 +16,11 @@ Gate: nothing runs until ~/PHI-Work/ARMED exists (one line: the date the Readine
 raw file is left untouched in the inbox. That keeps BAA section 4.4 in the tool, not in anyone's memory.
 
 What leaves ~/PHI-Work: the de-identified copy, its record, and a leak-check report that holds counts and column
-headers only, never a cell value. Output files are named by run time and the report's leading words, so a raw file
-name can't carry a patient name into the outbox.
+headers only, never a cell value. Output files are named by run time and words from a fixed list, so a raw file
+name can't carry a patient name into the outbox, and the leak check confirms the copy and record are the same
+whatever the file and its first sheet are called.
 """
-import argparse, csv, hashlib, io, os, re, shutil, subprocess, sys, time
+import argparse, csv, hashlib, io, os, re, secrets, shutil, subprocess, sys, time, zipfile
 from datetime import datetime
 from pathlib import Path
 
@@ -27,7 +28,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import deidentify as di  # noqa: E402
 
-WATCH_VERSION = '0.1.0'
+WATCH_VERSION = '0.2.0'
 SETTLE_SECONDS = 20                 # a file must sit unchanged this long (a download still in progress is skipped)
 PARTIAL = re.compile(r'\.(crdownload|download|part|partial|tmp)$|^~\$|^\.', re.I)
 OK_EXT = re.compile(r'\.(csv|xlsx|txt)$', re.I)
@@ -54,12 +55,25 @@ LONG_INT = re.compile(r'(?<![0-9.])[0-9]{6,}(?![0-9]*\.[0-9])')
 TOKEN = re.compile(r'[a-z0-9]{5,}')
 CODE_VALUE = re.compile(r'^[A-Z][0-9]*[0-9]{4,}$')
 PERSON_HDR = re.compile(r'patient|\bpt\b|dob|birth|ssn|social|phone|fax|e-?mail|address|street|city|zip|postal|'
-                        r'member|subscriber|insured|guarantor|mrn|chart|policy|first|last|middle', re.I)
+                        r'member|subscriber|insured|guarantor|(?:\b|policy)holder\b|responsible|\brelative\b|\bspouse\b|'
+                        r'\bemergency\b|mrn|chart|'
+                        r'policy|first|last|middle', re.I)
 ALLOWED_HDR = re.compile(r'payer|payor|provider|referring|rendering|facility|location|clinic|plan|insurance|ins\b', re.I)
+# a person other than the patient, which a payer word beside it doesn't excuse: Insurance Guarantor, Ins Insured
+OTHER_HDR = re.compile(r'guarantor|insured|subscriber|holder|responsible|relative|spouse|emergency|\bkin\b', re.I)
+PAYER_HDR = re.compile(r'payer|payor|insurance|\bins\b|plan|\bfin\b|financial|class|carrier', re.I)
+SELF_PAY_CELL = re.compile(r'\b(?:self|selfpay|cash)\b(?![\W_]+(?:funded|insured|insurance|fund|balance|administered)\b)'
+                           r'|\b(?:private|patient|pt)\b.*\b(?:pay|payment|responsibility|resp)\b', re.I)
+SELF_PAY_ONLY = re.compile(r'^[\W_]*(?:(?:self|selfpay|cash|private|patient|pt|pay|payment|responsibility|resp|guarantor|only)'
+                           r'[\W_]*)+$', re.I)
 
 
 def raw_table(name, data):
     rows = di.read_xlsx(data)[0] if data[:2] == b'PK' else di.read_csv(data)
+    return table_of(rows)
+
+
+def table_of(rows):
     h = di.find_header(rows)
     width = max(len(r) for r in rows)
     headers, seen = [], {}
@@ -73,25 +87,63 @@ def raw_table(name, data):
     return headers, body
 
 
-def leak_check(name, data, deid_csv):
-    """Returns (passed, report lines). Report lines hold counts and column headers only."""
-    rh, body = raw_table(name, data)
+def neutral_sheet(data):
+    """The same workbook with its first sheet renamed Sheet1."""
+    src, buf = zipfile.ZipFile(io.BytesIO(data)), io.BytesIO()
+    with zipfile.ZipFile(buf, 'w', zipfile.ZIP_DEFLATED) as out:
+        for info in src.infolist():
+            b = src.read(info.filename)
+            if info.filename == 'xl/workbook.xml':
+                b = re.sub(rb'(<(?:[A-Za-z0-9_]+:)?sheet\b[^>]*?\bname\s*=\s*)(?:"[^"]*"|\'[^\']*\')', rb'\1"Sheet1"', b, count=1)
+            out.writestr(info, b)
+    return buf.getvalue()
+
+
+def leak_check(name, data, deid_csv, record=None, seed=None):
+    """Returns (passed, report lines). Report lines hold counts and column headers only. With the record and the
+    seed the copy was made with, it also checks that neither depends on the file name or holds the sheet name."""
+    rh, every = raw_table(name, data)
     out = list(csv.reader(io.StringIO(deid_csv, newline='')))
     oh, orows = out[0], out[1:]
+
+    # A data line fills at least half of the columns that most lines fill, and two or more cells, and when nine in ten
+    # such lines have a coded visit number or a date, it has one too. Check 12 asks a different question of the rest.
+    def has(c):
+        return bool(c[0].strip()) or c[1] is not None
+    busy = [i for i in range(len(rh)) if 2 * sum(1 for r in every if has(r[i])) > len(every)]
+
+    def is_data(r):
+        return sum(1 for c in r if has(c)) > 1 and 2 * sum(1 for i in busy if has(r[i])) >= len(busy)
+    coded = [i for i, h in enumerate(rh) if h in oh and
+             (lambda vals: bool(vals) and all(CODE_VALUE.match(v) for v in vals))(
+                 [o[oh.index(h)].strip() for o in orows if oh.index(h) < len(o) and o[oh.index(h)].strip()])]
+    dated = [i for i in range(len(rh)) if (lambda f: bool(f) and sum(1 for c in f if di.parse_date(c) is not None) >= 0.8 * len(f))(
+        [r[i] for r in every if has(r[i])])]
+
+    def visit_or_date(r):
+        return any(has(r[i]) and not re.search(r'[ \t]', r[i][0].strip()) for i in coded) or \
+            any(di.parse_date(r[i]) is not None for i in dated)
+    lines = [r for r in every if is_data(r)]
+    if lines and (coded or dated) and 10 * sum(1 for r in lines if visit_or_date(r)) >= 9 * len(lines):
+        lines = [r for r in lines if visit_or_date(r)]       # nearly every line has one, so a line without is a footer
+    footers = [r for r in every if not any(r is x for x in lines)]
+    body = lines
+    paid = [i for i, h in enumerate(rh) if AMOUNT_HDR.search(h)]
     checks = []
 
     def check(label, failures, detail=''):
         checks.append((label, failures, detail))
 
     # 1. rows reconcile
-    check('rows: every raw row has one output row (raw %d, output %d)' % (len(body), len(orows)),
-          0 if len(body) == len(orows) else abs(len(body) - len(orows)))
+    check('rows: every raw data row has one output row (raw %d, totals and footer lines left out %d, output %d)'
+          % (len(every), len(footers), len(orows)), 0 if len(body) == len(orows) else abs(len(body) - len(orows)))
 
-    # 2. headers: nothing that names a person-level field
+    # 2. headers: nothing that names a person-level field, and no other person's field beside a payer word
     def all_codes(j):
         vals = [o[j].strip() for o in orows if j < len(o) and o[j].strip()]
         return all(CODE_VALUE.match(v) or re.fullmatch(r'(19|20)[0-9]{2}|90\+|[0-9]{1,2}', v) for v in vals)
-    bad_h = [h for j, h in enumerate(oh) if PERSON_HDR.search(h) and not ALLOWED_HDR.search(h) and not all_codes(j)]
+    bad_h = [h for j, h in enumerate(oh) if PERSON_HDR.search(h) and (not ALLOWED_HDR.search(h) or OTHER_HDR.search(h))
+             and not AMOUNT_HDR.search(h) and not all_codes(j)]
     check('headers: no patient-level field kept in the clear (coded or year-only columns are fine)', len(bad_h), ', '.join(bad_h))
 
     # 3. raw values from every column that was NOT passed through verbatim must not reappear anywhere. Output rows
@@ -105,9 +157,9 @@ def leak_check(name, data, deid_csv):
     kept_tokens = {t for v in kept_vals for t in TOKEN.findall(v)}
     secret, secret_tokens = set(), set()
     for i, h in enumerate(rh):
-        if h in kept_same:
-            continue
-        for r in body:
+        for r in body + footers:                        # a footer's text is removed from every column, kept or not
+            if h in kept_same and r not in footers:
+                continue
             v = r[i][0].strip().lower()
             if len(v) >= 3 and v not in kept_vals and not MONEY.match(v) and not re.fullmatch(r'-?[0-9]{1,4}', v):
                 secret.add(v)
@@ -177,8 +229,8 @@ def leak_check(name, data, deid_csv):
     check('ages: none over 89 (shown as 90+)', n)
 
     # 8. person-name words from removed name-like columns don't appear in kept text
-    name_cols = [i for i, h in enumerate(rh) if re.search(r'name|patient|guarantor|insured|subscriber', h, re.I)
-                 and not ALLOWED_HDR.search(h) and h not in kept_same]
+    name_cols = [i for i, h in enumerate(rh) if re.search(r'name|patient|guarantor|insured|subscriber|holder|responsible', h, re.I)
+                 and (not ALLOWED_HDR.search(h) or OTHER_HDR.search(h)) and h not in kept_same]
     words = set()
     for i in name_cols:
         for r in body:
@@ -193,6 +245,41 @@ def leak_check(name, data, deid_csv):
                     n += 1
     check('names: no word from a removed name column appears (%s words checked)' % format(len(words), ','), n)
 
+    # 9. a kept payer cell that says self pay holds nothing more, such as a guarantor's name
+    n, cols = 0, set()
+    for j, h in enumerate(oh):
+        if PAYER_HDR.search(h):
+            for o in orows:
+                v = o[j] if j < len(o) else ''
+                if SELF_PAY_CELL.search(v) and not SELF_PAY_ONLY.match(v):
+                    n += 1
+                    cols.add(h)
+    check('self-pay: no kept payer cell that says self pay holds more words', n, ', '.join(sorted(cols)))
+
+    # 12. no line left out as a total or footer looks like a real line: one holding a date and an amount, as a
+    # payment line does, or one filling at least half of the columns most lines fill. Either stops the run, so a real
+    # line can't be dropped from a released copy without a person looking.
+    n = sum(1 for r in footers if sum(1 for c in r if has(c)) > 1 and (
+        (any(di.parse_date(r[i]) is not None for i in dated)
+         and any(MONEY.match(r[i][0].strip()) or re.fullmatch(r'-?[0-9]+', r[i][0].strip()) for i in paid))
+        or 2 * sum(1 for i in busy if has(r[i])) >= len(busy)))
+    check('left out: no line left out as a total or footer holds a date and an amount or fills most columns', n)
+
+    if record is not None:
+        # 10. the copy and the record are the same whatever the raw file is called
+        neutral = di.run('export.xlsx' if data[:2] == b'PK' else 'export.csv', data, None, seed)
+        same = (next(v for k, v in neutral.items() if k.endswith('-deidentified.csv')) == deid_csv and
+                next(v for k, v in neutral.items() if k.endswith('-deid-record.txt')) == record)
+        check('file name: the copy and the record are the same whatever the raw file is called', 0 if same else 1)
+        # 11. the same whatever the first sheet is called
+        if data[:2] == b'PK':
+            other = di.run('export.xlsx', neutral_sheet(data), None, seed)
+            same = (next(v for k, v in other.items() if k.endswith('-deidentified.csv')) == deid_csv and
+                    next(v for k, v in other.items() if k.endswith('-deid-record.txt')) == record)
+            check('sheet name: the copy and the record are the same whatever the first sheet is called', 0 if same else 1)
+        else:
+            check('sheet name: not an Excel file, so no sheet name', 0)
+
     passed = all(f == 0 for _, f, _ in checks)
     lines = ['%s  %s%s' % ('PASS' if f == 0 else 'FAIL (%s)' % format(f, ','), label,
                            (' [columns: %s]' % d) if f and d else '') for label, f, d in checks]
@@ -204,14 +291,7 @@ def now():
     return datetime.now().strftime('%Y-%m-%d %H:%M:%S')
 
 
-LABEL_WORDS = set('cpt payment payments report charge charges remit remits era eras ar aging transaction transactions detail '
-                  'export billing claims claim denial denials collections production procedure summary ledger'.split())
-
-
-def safe_label(stem):
-    """Only words from a short fixed list survive, so a raw file name can't carry a person's name out."""
-    words = [w.lower() for w in re.findall(r'[A-Za-z]+', stem) if w.lower() in LABEL_WORDS][:3]
-    return '-'.join(words) or 'export'
+safe_label = di.safe_label                             # only words from a short fixed list survive
 
 
 def period_months(stem):
@@ -263,12 +343,13 @@ def process(p, f, seed=None):
         base = 'deid-%s-%d-%s' % (run_id, n, safe_label(stem))
     sha = hashlib.sha256(data).hexdigest()
     tool_sha = hashlib.sha256((HERE / 'deidentify.py').read_bytes()).hexdigest()
+    seed = secrets.randbits(32) if seed is None else seed      # the leak check re-runs with it under a neutral name
     try:
         files = di.run(f.name, data, None, seed)
         deid = next(v for k, v in files.items() if k.endswith('-deidentified.csv'))
         rec = next(v for k, v in files.items() if k.endswith('-deid-record.txt'))
         key = next(v for k, v in files.items() if k.endswith('-visit-code-key.csv'))
-        passed, lines = leak_check(f.name, data, deid)
+        passed, lines = leak_check(f.name, data, deid, rec, seed)
         err = None
     except Exception as e:          # never print the exception text: a parser error can quote a cell
         passed, lines, err = False, ['FAIL  the de-identifier or the leak check stopped (%s)' % type(e).__name__], e
@@ -284,7 +365,7 @@ def process(p, f, seed=None):
         atomic_write(p['keys'] / (base + '-visit-code-key.csv'), key)
         os.chmod(p['keys'] / (base + '-visit-code-key.csv'), 0o600)
         atomic_write(p['outbox'] / (base + '-deidentified.csv'), deid)
-        atomic_write(p['outbox'] / (base + '-deid-record.txt'), rec.replace(stem, base))
+        atomic_write(p['outbox'] / (base + '-deid-record.txt'), rec)
         atomic_write(p['outbox'] / (base + '-leak-check.txt'), text)
         f.unlink()
         log(p, 'PASS %s: copy released, key kept for the practice, raw file deleted' % base)
