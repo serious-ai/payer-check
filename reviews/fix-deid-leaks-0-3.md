@@ -1,48 +1,43 @@
-Verdict: changes needed (round 3, owner decides)
-Reviewed: c9fbea92c38c27a26c7b905de798eec362032eb7
+Verdict: ready
+Reviewed: c3d1024daa578d2c6cb98cfb35269538ff21190e
 
-Round 3, December 2, 2026. This is the last round the review rules allow, so the verdict goes to the owner. It covers only what changed since round 2: `git diff 32fb9ff c9fbea9 -- . ':!reviews'`, which is two commits (`af90bb8` and `c9fbea9`) across `README.md`, `deid_watch.py`, `deidentify.html`, `deidentify.py` and the two test files, and nothing in `scripts/`, `.github/` or the reviewer file. Rounds 1 and 2 are in the branch history at `4b5cb50` and `af90bb8`. The brief is `CLAUDE.md` with `reviews/README.md`, and the review rules are the public starter's `REVIEW.md`, as before. The updated pull request description was read against the code. Every probe ran on made-up rows written for this review, against a clean copy of the reviewed commit. Sample data.
+Round 4, December 2, 2026. This is the confirm-only pass the review rules allow after round 3, where the verdict went to the owner. It checks that what was decided for round 3's finding landed, and that the nits landed, and it raises nothing new. Earlier rounds are in the branch history: round 1 at `4b5cb50`, round 2 at `af90bb8` and round 3 at `ddc7646`. The brief is `CLAUDE.md` with `reviews/README.md`, and the review rules are the public starter's `REVIEW.md`, as before. The head commit is `c3d1024`, the one commit since `c9fbea9`, which round 3 read. Outside `reviews/` it touches `README.md`, `deid_watch.py`, `deidentify.html`, `deidentify.py` and `tests/test_deid_watch.py`, and nothing in `scripts/`, `.github/` or the reviewer file. Every probe ran on made-up rows, against a clean copy of the reviewed commit. Sample data.
 
-One Important finding is left, and it is a choice between two ways of being wrong, not a bug with one right fix. Everything else from round 2 is fixed as round 2 defined it.
+Round 3 gave three choices for its one Important finding and said the choice was the owner's. The calling thread reports that the third was taken, to keep the rule and make the loss loud, and the pull request description says the same. This pass confirms that the third choice landed as round 3 described it. It did not hear from the owner and can't say who made the choice. "Ready" here means the chosen change is in and does what it says. The costs of that choice are listed below so the record of this branch is complete.
 
-## Round 2 findings, state at this commit
+## Round 3 findings, final state
 
-- **Important 1 (the visit number and date rule deleted data rows). Fixed for every file round 2 gave.** `deidentify.py:431-452` and `deidentify.py:544-550`, `deid_watch.py:113-130`. The grouped report keeps its 30 lines, with or without a grand total under it. The summary with Payer ID blank on every fourth row keeps 40, the Check # file keeps 20, and the file whose visit numbers have a space keeps 20. With the 14 NextGen headers, the printed-by line with a date under DOS, `Totals:,TAVISHOLT AMBREL,` and `Printed:,SAMPLE USER TAVISHOLT,` are left out, and so are the seven other footer lines tried, a grand total that fills 7 of the 14 columns among them. In four-column and six-column files, `Prepared for TAVISHOLT AMBREL`, `Grand Total`, `Total for TAVISHOLT AMBREL` and a printed-by line with a date are left out too. The 40-row file with a `Printed` claim status keeps 40. The watcher passed every one of these. The same kind of loss is still there in two other shapes, which is the Important finding below.
-- **Important 2 (a patient named like a flag word). Fixed.** `deidentify.py:575` and `deidentify.py:614-617`. `Son, Minh`, `SELF, ZORVIA`, `No, Ambrel`, `Child, Zorvia`, `Friend, Zorvia` and `Na, Zorvia` are hidden in a kept note again, as on main. So is Last Name `Son` with First Name `Minh`, also when every row is a Son, which is the case the name-word header rule was added for. Round 1's mostly SELF guarantor file still gives `[name] [name] paid`, and `Patient Name Info` still feeds the check. #25 still holds for Emergency of Y and N, Contact of phone numbers, MI of initials, and Guarantor, Guarantor 2 and Emergency Contact of flags only: the record says no patient name column was found.
-- **Nit 1 (README on long numbers). Fixed.** `README.md:173` now ends "in every kept column but an amount column".
-- **Nit 2 (person headers given back). Fixed.** `deid_watch.py:57-59` and `deid_watch.py:146`. A copy that keeps `Insurance Spouse`, `Emergency Contact Insurance` or `Relative Insurance` in the clear is blocked again, and `Relative Value Units`, `Emergency Charges` and `Stakeholder Count` still pass.
-- **Nit 3 (`Self Administered`). Fixed.** `deidentify.py:107`, `deid_watch.py:64`. `Sample Self Administered Trust` and `SAMPLE SELF-ADMINISTERED PLAN` stay as typed.
+- **Important 1 (real lines left out as footers, with the watcher passing). Landed as chosen.** `deid_watch.py:259-266`. The de-identifier is unchanged for rows: on every file below, the copy is byte for byte what `c9fbea9` wrote. The watcher's check now stops the run when a line it leaves out holds a date and an amount, or fills at least half of the columns most lines fill.
+  - The first case is blocked. `Payer Name,Payer ID,CPT,Units,Billed Amt,Paid Amt` with Payer ID blank on 1, 2 or 4 of 40 rows gives BLOCK, with 1, 2 and 4 lines counted. So do `Check #` blank on 3 of 40, `Claim #` blank on 3 of 40, and 3 lines of 40 with no Enc# and no dates under the 14 NextGen headers.
+  - The second case is blocked. Ten second-payment lines that hold only Tran Dt, Pay Amt and Source give BLOCK with 10 counted, whether or not they repeat the Enc#.
+  - Files that passed in round 3 still pass: the 14 NextGen headers with each of seven total and footer lines, the grouped report with and without a grand total, the summary with Payer ID blank on every fourth row, a subtotal after every fifth row, the suite's five report files and the sample file.
+  - The README and the page now name both cases and tell the reader to check the record's count (`README.md:165`, `deidentify.html:175`), and "Still open" in the description names both.
+- **Nit 1 (the watcher's row rule described without its second signal). Fixed.** `README.md:199` and the description's watcher section now give it.
+- **Nit 2 (the check blocks a total line that holds a date and an amount). Accepted as it is.** It fails closed, and the description says so.
+- **Nit 3 (a name header with no names said the check ran). Fixed as described.** `deidentify.py:575`, `deidentify.html:649`. With `Patient Name` blank on every row, the record says no patient name column was found. A `Last Name` column of `Son` on every row still feeds the check. `Emergency Contact Name` holding `None` and `N/A` still feeds it, which errs on the safe side.
 
-## Important
+## What the chosen answer leaves in place
 
-1. **Real lines are still left out as footers in two shapes, and the watcher passes the copy.** `deidentify.py:437-452` and `deidentify.py:544-550`, `deidentify.html:530-549` and `deidentify.html:619-627`, `deid_watch.py:113-130` and `deid_watch.py:259-262`. Main kept every line in each probe below.
+None of these is new. Each was in round 3 or follows from the choice, and none blocks the merge.
 
-   - **A visit number that is blank on a few real lines.** The second signal, added in `c9fbea9`, leaves out any line with no visit number and no date once nine lines in ten have one. Probe: `Payer Name,Payer ID,CPT,Units,Billed Amt,Paid Amt`, 40 rows, where the two `SELF PAY` rows have no Payer ID. The copy holds 38 rows and no self-pay row, and the record counts 2 lines as totals and footers. The same happens with the blank on 1 or 4 of the 40 rows. With 5 or more blank the signal is off and all 40 stay. `Check #` blank on 3 of 40 unpaid lines loses those 3, `Claim #` blank on 3 unbilled lines loses those 3, and with the 14 NextGen headers, 3 lines of 40 that have no Enc# and no dates are lost. The watcher passed each file, since `deid_watch.py:123-129` applies the same signal. This is round 2's finding at a lower share of blanks. Round 2's own file had a blank on every fourth row, which is why it passes now. At `af90bb8`, before the second signal, all of these kept every row.
-   - **A real line that fills few columns.** The fill test leaves out any line that fills fewer than half of the columns most lines fill. Probe: the 14 NextGen headers, 30 full lines, then 10 lines for a second payment that hold only Tran Dt, Pay Amt and Source. The copy holds 30 rows and the record counts 10 lines as totals and footers. The watcher passed. When those 10 lines also repeat the Enc#, the copy is the same and the watcher blocks the run on its new check, so that file can't be released at all. This half is the same at `af90bb8`.
-
-   `README.md:165` states both rules as the code has them, so the copy is accurate. "Still open" names the second case and not the first.
-
-   Why this goes to the owner. Three rules were tried in three rounds: wording, then visit number and date, then column fill with visit number and date as a second signal. Each one closed the probes of the round before and failed on a new shape, and the last two were this review's own suggestions. Fill share can't settle it alone, since a footer in a narrow file fills a larger share of its columns than a real payment line does in a wide one. So the choice is which way to be wrong:
-
-   - **Merge as it is.** A file where every real line has a visit number or a date and fills at least half the columns loses nothing, and every footer tried in three rounds is left out. That is the shape of the 14-column report the installed watcher is meant for. The cost is the two cases above, on the public page as well as in the watcher, with only the record's count to show it.
-   - **Take the second signal out again, which is `af90bb8`.** The first case goes away. Footers that fill half of a narrow file come back as they are on main: at `af90bb8`, `,Prepared for TAVISHOLT AMBREL,300.00,` in the four-column file and `,Grand Total,,,6750.00,3903.00` in the six-column file both stayed as rows, with the label under the kept Payer Name column, and the watcher passed.
-   - **Keep the rule and make the loss loud.** Not tested here. The watcher's new check blocks when a line left out holds a visit number, a date and an amount. If it also blocked when such a line holds a date and an amount with no visit number, or fills at least half of the columns most lines fill, both cases above would stop the run with nothing released. A narrow file with a real footer in it would then be blocked too.
-
-   Whichever is chosen, "Still open" should name the first case.
-
-## Nit
-
-1. **The watcher's row rule is described without its second signal.** `README.md:199` and the description's watcher section say a data line is two or more cells that fill at least half of the columns most lines fill. Since `c9fbea9` the watcher also drops a line with no visit number and no date when nine lines in ten have one (`deid_watch.py:123-129`).
-2. **The new watcher check blocks a clean file when its total line looks like a payment.** `deid_watch.py:259-262`. With the 14 NextGen headers, `Grand Total,,12/02/2026,,6750.00,,,,3903.00,` has text in the visit column, a readable date and an amount. The de-identifier leaves it out, correctly, and the watcher blocks the run. It fails closed, and a total line with a date under DOS is unusual.
-3. **A name header with no names in it says the name check ran.** `deidentify.py:575`. With `Patient Name` blank on every row, the Notes line of the record says "This row's patient name became [name]". With `Emergency Contact Name` holding `None` and `N/A`, the word none is hidden in that row's kept note. Both err on the safe side.
+- **The page and the script still leave those real lines out.** The record counts them and the README and page say to check the count. Nothing else on the page flags it. Main kept every one of these lines.
+- **The watcher now stops some clean files.** A narrow file whose footer fills half its columns is blocked: the four-column file with `,Prepared for TAVISHOLT AMBREL,300.00,` or `,Grand Total,300.00,`. So is a 14-column file whose grand total fills 7 of the 14 columns. Round 3 named this cost, and the README and the description state it.
+- **A footer that fills half of a narrow file and has a one-word label in the visit column, or a date, still stays as a row, as on main.** `Totals:,TAVISHOLT AMBREL,300.00,` and `Total,,300.00,` in the four-column file stay, with the label under the kept Payer Name column, and the watcher passes. Round 3's file as committed at `ddc7646` said every footer tried in three rounds was left out. That was wrong for seven narrow-file lines of this kind, and it is corrected here. `README.md:165` and "Still open" say a footer that fills half the columns stays.
+- **"Never drops a real line quietly" says more than the check does.** `README.md:165` and the description's watcher section use those words. The check covers a line with a date and an amount, and a line that fills half the columns. A line with neither still goes: under the 14 NextGen headers, ten lines holding only Enc#, Payer Name, CPT and Sv It Desc, and ten holding only Enc#, Tran Dt and Source, were left out and the watcher passed. The first half of that README sentence is exact. The words after "so" should say which lines it covers.
 
 ## Checks
 
-- `python -m pytest -q tests/` gave `338 passed` on a clean copy of the reviewed commit, which matches the description. `test` and `licenses` pass on the head commit.
-- Red first. The round 2 tests on the round 2 code: 13 new cases fail, as the description says. The narrow-file test added in `c9fbea9` fails on `af90bb8`, where that footer stayed.
-- The page's parity test has 23 cases, 10 old and 13 new, as the description says.
-- Page against script at this commit: 1,000 generated files were byte-identical in an installed Chrome. The files had blank and spaced visit numbers, unreadable dates, footer and half-filled lines, name cells of flag words, and self-funded and self-administered payer cells. They left out the four characters round 1 listed under Pre-existing.
-- `classify` and the name-header test give the same answer as the round 2 commit on every one and two word header from the rule vocabulary.
-- Under the system Python 3.9.6 with a temporary root and outbox, a NextGen-shaped file with self-funded and self-administered payers, a self-pay guarantor name, a grand total, a printed-by line with a date and a `Totals:` line passed with 30 rows out and 3 left out, and so did a workbook whose first sheet is named `Charges and Payments`. The outbox held none of the planted names.
-- The README's changed lines, the page's changed text and the pull request description have no em dash, en dash or semicolon in prose.
-- `python3 scripts/check_reviews.py` prints the not-ready message and exits 1 with this file in place, which is the design for this verdict.
+- `python -m pytest -q tests/` gave `341 passed` on a clean copy of the reviewed commit, which matches the description. `test` and `licenses` pass on the head commit.
+- Red first. The three new watcher tests fail on the round 3 code, as the description says.
+- The page's parity test has 23 cases, as the description says. Page against script at this commit: 800 generated files were byte-identical in an installed Chrome, with the same kinds of rows as round 3 and without the four characters round 1 listed under Pre-existing.
+- Under the system Python 3.9.6 with a temporary root and outbox, the NextGen-shaped file from round 3 passed with 30 rows out and 3 left out, and so did a workbook whose first sheet is named `Charges and Payments`. The outbox held none of the planted names.
+- The README's and the page's changed lines and the pull request description have no em dash, en dash or semicolon in prose.
+- With this file in place and not yet committed, `python3 scripts/check_reviews.py` prints its ok line for this commit and exits 0.
+
+## Important
+
+None.
+
+## Nit
+
+None new. This pass adds no findings.
