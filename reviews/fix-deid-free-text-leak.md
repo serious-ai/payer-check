@@ -1,0 +1,45 @@
+Verdict: changes needed
+Reviewed: 1025d1f12347c797203243f1fa413bf2909a64d1
+
+Round 1, December 2, 2026. This review read `git diff origin/main...HEAD` (two commits, five files) and the pull request description. The brief is `CLAUDE.md` with `reviews/README.md`, and the severity rules are the public starter's `REVIEW.md`. The diff touches nothing in `scripts/`, `.github/` or the reviewer file. Every probe below ran on made-up rows written for this review. Sample data.
+
+Two Important findings, both in the keep-by-hand path and the copy that describes it. The default path does what the description says.
+
+## What holds
+
+- **The reported leak is closed by default.** Visit Reason, Description, Remarks, a bare Plan, Provider Comments and Notes all drop, in the script and on the page, and no made-up name from those columns reaches the copy or the record. The rule order at `deidentify.py:120-125` and `deidentify.html:274-276` puts free text, a bare Plan and patient name fields ahead of the provider and payer rules.
+- **The red tests are red.** The first commit, exported to a temp folder, fails 26 of the new tests against the old rules. All of them pass at the head commit.
+- **The suite matches the description.** 220 passed, none skipped. The header test has 38 cases. Both files say version 0.2.0.
+- **The named payer columns stay.** Payer, Payer Name, Insurance Plan, Plan Name, Payer Plan, Health Plan, Plan Type, Primary Insurance, Primary Payer, Ins Plan, Carrier and Fin Class are kept, and the suite checks that the values in Payer, Insurance Plan, Plan Name and Payer Plan come through unchanged. Plan ID becomes a random code.
+- **The change moves toward dropping.** Across 200,000 headers built at random from the tool's own word lists, every header that changed between main and this branch moved from keep or code to drop, with one exception in Nit 1.
+- **The page and the script agree.** `classify` gave the same answer on 34,385 generated headers. Two extra files, each run with and without columns kept by hand, gave byte-identical output. They covered accented names, apostrophes, hyphens and words such as `constructor` typed into cells. Nit 3 is the one case that differs.
+
+## Important
+
+1. **The name check does less than the copy says.** `README.md:168`, `deidentify.html:180` and `deidentify.py:26-28` say each word of the row's patient name becomes `[name]`. The patterns at `deidentify.py:100-101` and `deidentify.html:262-263` read ASCII letters only, so an accented name is cut at each accent and pieces of it stay. In columns kept by hand, a made-up row patient "Núñez, José" came out as `Núñ[name]` and `[name]é`, and a note "f/u for Zoë Brénnavar" on that patient's own row came out as `f/u for [name]ë [name]é[name]`. The page gave the same bytes. The same three places list what can get through as "a single name, or a name in capitals that isn't the row's patient". More gets through for a person who isn't the row's patient. A lowercase full name ("ambrel mctavisholt called"), a name with a middle initial ("Spoke with Tobrin Q. Oskendale") and an initial with a surname ("saw T. Oskendale") all came through whole. The record line at `deidentify.py:508` and `deidentify.html:608` says "Checked for names" with no limit stated, and the record travels with the copy. No test plants an accented name. Either the patterns read every letter, in both files, or the copy says what the check covers: ASCII words of that row's name columns and runs of two or more capitalized words, and nothing else.
+
+2. **A column this change newly drops can't be kept intact by hand.** A column kept by hand over a default drop always gets the capitalized-run rule (`deidentify.py:338` and `387`, `deidentify.html:474` and `518`), and nothing turns that rule off. Main kept these headers, and this branch drops them at `deidentify.py:120`, `122` and `124` (`deidentify.html:274-276`): Plan, Primary Plan, Secondary Plan, Plan Description, Payer Desc, Payer Description, Ins Desc, Insurance Description, Fin Class Desc, Patient Insurance Name, and the procedure descriptions such as CPT Description, Proc Desc and Sv It Desc. Kept by hand, a made-up payer "Sample Health Gold" in Primary Plan and in Payer Desc came out as `[name]`, "Sample Plan Part B" as `[name] B`, and "Office Visit Established" in Proc Description as `[name]`. The record then said "Inside kept columns, replaced: 95 names", and most of the 95 were payer and procedure words. Values in all capitals pass untouched, which is why the tests don't see it: every payer value at `tests/test_deidentify.py:206-207` is in capitals, and so is the sample report's Sv It Desc. Dropping a bare Plan by default is the documented design and is not the finding. The finding is that a practice whose payer column is headed Primary Plan or Payer Desc had its payer names in the copy on main and can't carry them through here, from the page or from `--keep`, and the record miscounts payer names as patient names. Setting the column to a random code groups the rows, but a code can't be matched to a fee schedule.
+
+## Nit
+
+1. **Four headers now keep that main dropped.** `deidentify.py:120`, `deidentify.html:274`. Note Code, Comment Code, Message Code and Text Code were free text on main and now reach the code rule because their last word is code. A made-up name typed into a Note Code column was in the default copy on this branch and was dropped on main. It is the only move toward keep in the diff, and the tests cover the escape only for Reason Code and Remark Codes (`tests/test_deidentify.py:255`).
+
+2. **Code and structure columns now drop as free text.** One pattern, at `deidentify.py:65-68` and `deidentify.html:229-232`. Reason Code 1, Remark Code 1 and Reason Cd drop, and so does the second of two columns both headed Reason Code, since it is renamed "Reason Code (2)". The word detail takes Claim Detail ID (a random code on main), Charge Detail Number and Payment Detail. All of these fail toward drop, and `README.md:166` is true as written, so this is lost billing detail and nothing leaks.
+
+3. **A header named for a built-in key is now kept on the page.** `deidentify.html:495`. The word lists no longer match keys such as `constructor`, but the map that numbers duplicate headers is still a plain object. A column headed `constructor` is renamed with a function's source text, which contains the word code, and the page keeps it as "a code or description". The script drops it as not recognized, and main's page dropped it too. No real export has that header.
+
+4. **Name words come from columns that aren't names.** `deidentify.py:425`, `deidentify.html:544`. The row's name words are read from every column classed "a name or person field" by its header, which includes Patient Type, Patient Status and Employer. With Patient Type "New" and Employer "Sample Office Supply", a kept note "new patient, office visit, needs supply form" came out as `[name] patient, [name] visit, needs [name] form`. Nothing leaks. The text is harder to read and the name count is inflated.
+
+## Pre-existing
+
+1. **The leak is closed for the listed words, not for free text as a class.** `deidentify.py:126`, `136` and `142`, `deidentify.html:277`, `283` and `286`. A free-text word that isn't on the list still keeps beside a provider, payer or code word. In a 30-row run, a made-up patient name typed into each of these columns was in the default copy on main and on this branch: Provider Summary, Staff Action, Payer Response, Service Summary, Status, Diagnosis, Payment Plan, Behavioral Health Plan, and the abbreviations Provider Cmnt, Proc Descrip and Denial Rsn. The content rule at `deidentify.py:379` catches only long text that mostly differs row to row. `README.md:167` now tells the reader that names inside kept payer and provider columns are not replaced, which is accurate.
+
+2. **A person column beside a payer word is kept as payer details.** `deidentify.py:136`, `deidentify.html:283`. Insurance Guarantor, Insurance Holder Name, Ins Insured and Financial Responsible Party kept the made-up name in the default copy on main and on this branch. The new rule at `deidentify.py:124` needs both the word name and a patient word in the header, so it doesn't reach them. The record still says kept payer names are not the patient's (`deidentify.py:529`).
+
+## Not verified
+
+- No real export was opened. Which headers billing systems use for a payer column in Important 2 rests on general knowledge, and nobody sampled vendor exports for this review.
+- Columns kept by hand were probed with CSV input only. The suite covers Excel input on the sample report with default settings.
+- The browser tests and probes ran in an installed Chrome through Playwright, since no bundled Chromium is on this machine.
+- The watcher was not run outside its own tests.
+- `python3 scripts/check_reviews.py` reported this file missing before the review was written. Run again with the file in place and not yet committed, it printed that the file is not `Verdict: ready` and exited 1, which is the design for this verdict.
