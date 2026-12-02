@@ -12,7 +12,8 @@ Reads a CSV or an Excel (.xlsx) export and writes three files:
 out the file and sheet names, since either can hold a patient's name.
 
 Lines with only one cell filled are left out, and so are lines that fill fewer than half of the columns more than
-half the lines fill: totals and footers. Each column is handled by its
+half the lines fill: totals and footers. When nine in ten of the other lines have a visit number with no space in it
+or a readable date, a line with neither is left out too. Each column is handled by its
 header, then checked by its contents:
   - Account, encounter, claim, member and similar numbers become random visit codes (164.514(c)): a code is not
     made from anything about the patient, and the key never leaves the practice.
@@ -433,6 +434,17 @@ def main_columns(body):
     return [i for i in range(width) if 2 * sum(1 for r in body if not is_blank(r[i])) > len(body)]
 
 
+def anchored(row, codes, dates):
+    """A visit number with no space in it, or a readable date."""
+    return (any(not is_blank(row[i]) and not re.search('[ \t]', row[i][0].strip()) for i in codes)
+            or any(parse_date(row[i]) is not None for i in dates))
+
+
+def date_column(cells):
+    filled = [c for c in cells if not is_blank(c)]
+    return bool(filled) and 5 * sum(1 for c in filled if parse_date(c) is not None) >= 4 * len(filled)
+
+
 def data_row(row, main):
     """A data row has two or more cells filled and fills at least half of the columns most lines fill. A total,
     printed-by or report footer line fills fewer, and a line under a grouped visit fills them all."""
@@ -530,8 +542,12 @@ def run(filename, data, overrides=None, seed=None):
     body = [r + [('', None)] * (width - len(r)) for r in rows[h + 1:]]
     body = [r for r in body if not all(is_blank(c) for c in r)]
     main = main_columns(body)
-    footers = sum(1 for r in body if not data_row(r, main))
-    body = [r for r in body if data_row(r, main)]
+    lines = [r for r in body if data_row(r, main)]
+    codes = [i for i, n in enumerate(headers) if classify(n)[0] == 'code']
+    dates = [i for i, n in enumerate(headers) if classify(n)[0] == 'year' or date_column([r[i] for r in body])]
+    if lines and (codes or dates) and 10 * sum(1 for r in lines if anchored(r, codes, dates)) >= 9 * len(lines):
+        lines = [r for r in lines if anchored(r, codes, dates)]   # nearly every line has one, so a line without is a footer
+    footers, body = len(body) - len(lines), lines
 
     cols = []
     for i, name in enumerate(headers):

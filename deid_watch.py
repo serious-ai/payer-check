@@ -106,21 +106,28 @@ def leak_check(name, data, deid_csv, record=None, seed=None):
     out = list(csv.reader(io.StringIO(deid_csv, newline='')))
     oh, orows = out[0], out[1:]
 
-    # A data line fills at least half of the columns that most lines fill, and two or more cells. Totals and footer
-    # lines fill fewer. Check 12 below asks a different question of the lines left out.
+    # A data line fills at least half of the columns that most lines fill, and two or more cells, and when nine in ten
+    # such lines have a coded visit number or a date, it has one too. Check 12 asks a different question of the rest.
     def has(c):
         return bool(c[0].strip()) or c[1] is not None
     busy = [i for i in range(len(rh)) if 2 * sum(1 for r in every if has(r[i])) > len(every)]
 
     def is_data(r):
         return sum(1 for c in r if has(c)) > 1 and 2 * sum(1 for i in busy if has(r[i])) >= len(busy)
-    footers = [r for r in every if not is_data(r)]
-    body = [r for r in every if is_data(r)]
     coded = [i for i, h in enumerate(rh) if h in oh and
              (lambda vals: bool(vals) and all(CODE_VALUE.match(v) for v in vals))(
                  [o[oh.index(h)].strip() for o in orows if oh.index(h) < len(o) and o[oh.index(h)].strip()])]
     dated = [i for i in range(len(rh)) if (lambda f: bool(f) and sum(1 for c in f if di.parse_date(c) is not None) >= 0.8 * len(f))(
         [r[i] for r in every if has(r[i])])]
+
+    def visit_or_date(r):
+        return any(has(r[i]) and not re.search(r'[ \t]', r[i][0].strip()) for i in coded) or \
+            any(di.parse_date(r[i]) is not None for i in dated)
+    lines = [r for r in every if is_data(r)]
+    if lines and (coded or dated) and 10 * sum(1 for r in lines if visit_or_date(r)) >= 9 * len(lines):
+        lines = [r for r in lines if visit_or_date(r)]       # nearly every line has one, so a line without is a footer
+    footers = [r for r in every if not any(r is x for x in lines)]
+    body = lines
     paid = [i for i, h in enumerate(rh) if AMOUNT_HDR.search(h)]
     checks = []
 

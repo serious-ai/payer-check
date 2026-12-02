@@ -911,3 +911,10 @@ def test_r2_self_administered_plans_stay():
                                                'SAMPLE SELF-ADMINISTERED PLAN'][n % 2], n + 1) for n in range(6)]
     out = table(pick(di.run('admin.csv', ('\n'.join(lines) + '\n').encode(), None, 3), '-deidentified.csv'))
     assert {r[1] for r in out[1:]} == {'Sample Self Administered Trust', 'SAMPLE SELF-ADMINISTERED PLAN'}
+
+
+def test_r2_a_footer_filling_half_of_a_narrow_file_is_left_out():
+    lines = ['Enc#,Payer Name,Pay Amt,Fin Class'] + ['%d,SAMPLE PLAN A,30.00,Commercial' % (9800 + n) for n in range(12)]
+    lines.append(',Prepared for TAVISHOLT AMBREL,300.00,')
+    text = pick(di.run('narrow.csv', ('\n'.join(lines) + '\n').encode(), None, 3), '-deidentified.csv')
+    assert len(table(text)) == 1 + 12 and 'TAVISHOLT' not in text

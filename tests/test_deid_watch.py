@@ -223,6 +223,7 @@ def test_a_person_header_beside_a_payer_word_is_caught(monkeypatch):
 def test_footer_text_kept_in_the_copy_is_caught(monkeypatch):
     data = nextgen_messy()
     monkeypatch.setattr(di, 'data_row', lambda row, main: sum(1 for c in row if c[0].strip()) > 0)
+    monkeypatch.setattr(di, 'anchored', lambda row, codes, dates: True)
     deid = next(v for k, v in di.run('x.csv', data, None, 7).items() if k.endswith('-deidentified.csv'))
     monkeypatch.undo()
     ok, lines = dw.leak_check('x.csv', data, deid)

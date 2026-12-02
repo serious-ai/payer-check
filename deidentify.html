@@ -534,6 +534,15 @@ ul.plain li{margin:0 0 10px}
   }
   /* A data row has two or more cells filled and fills at least half of the columns most lines fill. A total,
      printed-by or report footer line fills fewer, and a line under a grouped visit fills them all. */
+  /* A visit number with no space in it, or a readable date. */
+  function anchored(row, codes, dates) {
+    return codes.some(function (i) { return !isBlank(row[i]) && !/[ \t]/.test(row[i][0].trim()); }) ||
+      dates.some(function (i) { return parseDate(row[i]) !== null; });
+  }
+  function dateColumn(cells) {
+    var filled = cells.filter(function (c) { return !isBlank(c); });
+    return filled.length > 0 && 5 * filled.filter(function (c) { return parseDate(c) !== null; }).length >= 4 * filled.length;
+  }
   function dataRow(row, main) {
     if (row.filter(function (c) { return !isBlank(c); }).length <= 1) return false;
     return 2 * main.filter(function (i) { return !isBlank(row[i]); }).length >= main.length;
@@ -607,9 +616,15 @@ ul.plain li{margin:0 0 10px}
       }
       var body = rows.slice(h + 1).map(function (r) { r = r.slice(); while (r.length < width) r.push(['', null]); return r; })
         .filter(function (r) { return !r.every(isBlank); });
-      var main = mainColumns(body);
-      var footers = body.filter(function (r) { return !dataRow(r, main); }).length;
-      body = body.filter(function (r) { return dataRow(r, main); });
+      var main = mainColumns(body), lines = body.filter(function (r) { return dataRow(r, main); }), codes = [], dates = [];
+      headers.forEach(function (n, i) {
+        if (classify(n)[0] === 'code') codes.push(i);
+        if (classify(n)[0] === 'year' || dateColumn(body.map(function (r) { return r[i]; }))) dates.push(i);
+      });
+      if (lines.length && (codes.length || dates.length) && 10 * lines.filter(function (r) { return anchored(r, codes, dates); }).length >= 9 * lines.length)
+        lines = lines.filter(function (r) { return anchored(r, codes, dates); });   /* nearly every line has one, so a line without is a footer */
+      var footers = body.length - lines.length;
+      body = lines;
 
       var cols = headers.map(function (name, i) {
         var cl = classify(name), action = cl[0], reason = cl[1];
