@@ -1,9 +1,9 @@
-Verdict: changes needed (round 3, owner decides)
+Verdict: ready
 Reviewed: c3d1024daa578d2c6cb98cfb35269538ff21190e
 
-Round 4, December 2, 2026. This is the confirm-only pass the review rules allow after round 3, where the verdict went to the owner. It checks that what was done for round 3's finding landed, and that the nits landed, and it raises nothing new. The verdict line stays where round 3 left it, for the reason in the next paragraph. Earlier rounds are in the branch history: round 1 at `4b5cb50`, round 2 at `af90bb8` and round 3 at `ddc7646`. The brief is `CLAUDE.md` with `reviews/README.md`, and the review rules are the public starter's `REVIEW.md`, as before. The head commit is `c3d1024`, the one commit since `c9fbea9`, which round 3 read. Outside `reviews/` it touches `README.md`, `deid_watch.py`, `deidentify.html`, `deidentify.py` and `tests/test_deid_watch.py`, and nothing in `scripts/`, `.github/` or the reviewer file. Every probe ran on made-up rows, against a clean copy of the reviewed commit. Sample data.
+Round 4, December 2, 2026. This is the confirm-only pass the review rules allow after round 3, where the verdict went to the owner. It checks that what was done for round 3's finding landed, and that the nits landed, and it raises nothing new. Earlier rounds are in the branch history: round 1 at `4b5cb50`, round 2 at `af90bb8` and round 3 at `ddc7646`. The brief is `CLAUDE.md` with `reviews/README.md`, and the review rules are the public starter's `REVIEW.md`, as before. The head commit is `c3d1024`, the one commit since `c9fbea9`, which round 3 read. Outside `reviews/` it touches `README.md`, `deid_watch.py`, `deidentify.html`, `deidentify.py` and `tests/test_deid_watch.py`, and nothing in `scripts/`, `.github/` or the reviewer file. Every probe ran on made-up rows, against a clean copy of the reviewed commit. Sample data.
 
-Round 3 gave three choices for its one Important finding and said the choice was the owner's. The calling thread reports that the third was taken, to keep the rule and make the loss loud, and the pull request description says the same. This pass confirms that the third choice landed as round 3 described it. Neither the calling thread nor the description says who made the choice, the change landed within minutes of round 3's file, and this pass did not hear from the owner. The choice is about a rule that leaves real lines out of the copy, which is the owner's to accept. So the verdict is held, not failed: nothing in the code needs fixing for it to turn. It turns to ready when the calling thread states that the owner picked the third choice, and that statement is recorded here with its source. No new review is needed for that while the head is `c3d1024` outside `reviews/`. A copy of this file with `Verdict: ready` on its first line was committed and pushed as `6e77dda` from an unfinished draft, before this pass was handed back. This text replaces it.
+Round 3 gave three choices for its one Important finding and said the choice was the owner's. The third was taken, to keep the rule and have the watcher block, and this pass confirms that it landed as round 3 described it. The first text of this pass held the verdict, since nothing then said who had made the choice. A copy with `Verdict: ready` on its first line had been committed and pushed as `6e77dda` from an unfinished draft, and the held text replaced it at `14ebba1`. The calling thread has since passed on this statement from the coordinator: "The owner chose option 3 for round 3's finding." It gives the decision as the owner's, made on the evening of December 2, 2026, and relayed by the coordinator. This review did not hear from the owner directly, and records the statement with that source. On it, the verdict is ready. The code is as it was at `c3d1024`: nothing outside `reviews/` has changed since, so the checks below stand.
 
 ## Round 3 findings, final state
 
@@ -18,7 +18,7 @@ Round 3 gave three choices for its one Important finding and said the choice was
 
 ## What the third choice leaves in place
 
-These are the costs the owner is accepting with the third choice. The first three were in round 3 or follow from the choice. The fourth is wording this commit added.
+These are the costs that come with the third choice. The first three were in round 3 or follow from the choice. The fourth is wording this commit added.
 
 - **The page and the script still leave those real lines out.** The record counts them and the README and page say to check the count. Nothing else on the page flags it. Main kept every one of these lines.
 - **The watcher now stops some clean files.** A narrow file whose footer fills half its columns is blocked: the four-column file with `,Prepared for TAVISHOLT AMBREL,300.00,` or `,Grand Total,300.00,`. So is a 14-column file whose grand total fills 7 of the 14 columns. Round 3 named this cost, and the README and the description state it.
@@ -33,12 +33,12 @@ These are the costs the owner is accepting with the third choice. The first thre
 - The page's parity test has 23 cases, as the description says. Page against script at this commit: 800 generated files were byte-identical in an installed Chrome, with the same kinds of rows as round 3 and without the four characters round 1 listed under Pre-existing.
 - Under the system Python 3.9.6 with a temporary root and outbox, the NextGen-shaped file from round 3 passed with 30 rows out and 3 left out, and so did a workbook whose first sheet is named `Charges and Payments`. The outbox held none of the planted names.
 - The README's and the page's changed lines and the pull request description have no em dash, en dash or semicolon in prose.
-- With this file in place and not yet committed, `python3 scripts/check_reviews.py` prints the not-ready message and exits 1, which is the design while the verdict is held.
+- With the held text in place, `python3 scripts/check_reviews.py` printed the not-ready message and exited 1. With this text in place and not yet committed, it prints its ok line and exits 0.
 
 ## Important
 
-1. **Round 3's finding waits on the owner's choice. Nothing in the code is open.** The third choice is in and works as described above. The verdict turns to ready when the owner's choice of it is on record, as the second paragraph says.
+None. Round 3's finding is closed by the owner's choice of the third option, which is in the code at `c3d1024`.
 
 ## Nit
 
-None new. This pass adds no findings.
+None new. This pass adds no findings. The one wording change named above, the "never drops a real line quietly" clause in `README.md:165` and the description, is still to make.
