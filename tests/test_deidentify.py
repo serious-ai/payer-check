@@ -36,7 +36,7 @@ def test_headers_from_a_real_payment_export_are_read_right():
     got = {h: di.classify(h)[0] for h in ['Enc#', 'Payer Name', 'DOS', 'CPT', 'Billed Amt', 'Aprv Amt', 'Alwd Amt', 'Tran Dt',
                                           'Pay Amt', 'Source', 'Sv It Desc', 'Unit Price', 'Fin Class', 'Enc Referring']}
     assert got == {'Enc#': 'code', 'Payer Name': 'keep', 'DOS': 'year', 'CPT': 'keep', 'Billed Amt': 'keep', 'Aprv Amt': 'keep',
-                   'Alwd Amt': 'keep', 'Tran Dt': 'year', 'Pay Amt': 'keep', 'Source': 'keep', 'Sv It Desc': 'keep',
+                   'Alwd Amt': 'keep', 'Tran Dt': 'year', 'Pay Amt': 'keep', 'Source': 'keep', 'Sv It Desc': 'drop',
                    'Unit Price': 'keep', 'Fin Class': 'keep', 'Enc Referring': 'keep'}
 
 
@@ -60,7 +60,7 @@ def test_sample_meets_safe_harbor():
     text = f['sample-cpt-payment-report-deidentified.csv']
     original = SAMPLE_CSV.read_text()
     assert len(rows) == 63
-    for gone in ('Patient Name', 'Notes', 'Pt Phone'):
+    for gone in ('Patient Name', 'Notes', 'Pt Phone', 'Remark', 'Sv It Desc'):
         assert gone not in head
     assert 'SAMPLE PATIENT' not in text and 'SMP' not in text and '(805)' not in text and '805-555' not in text
     encs = set(re.findall(r'\b441[0-9]{4}\b', original))
@@ -70,7 +70,8 @@ def test_sample_meets_safe_harbor():
     assert 'Tran Dt' not in head, 'a payment year beside days-to-pay could narrow down the service date'
     ages = {r[head.index('Age')] for r in rows}
     assert '90+' in ages and '92' not in ages
-    assert {r[head.index('Remark')] for r in rows} >= {'Resubmitted [date], called [phone]', 'Paid as billed'}
+    kept = table(outputs(SAMPLE_CSV, overrides={'Remark': 'keep'})['sample-cpt-payment-report-deidentified.csv'])
+    assert {r[kept[0].index('Remark')] for r in kept[1:]} >= {'Resubmitted [date], called [phone]', 'Paid as billed'}
     assert all(re.fullmatch(r'V[0-9]{4}', r[0]) for r in rows) and all(re.fullmatch(r'K[0-9]{4}', r[head.index('Member ID')]) for r in rows)
     assert rows == sorted(rows, key=lambda r: r[0]), 'rows are grouped by the random code, not in their original order'
 
@@ -112,7 +113,8 @@ def test_nextgen_report_as_is():
     out = table(f[stem + '-deidentified.csv'])
     head, rows = out[0], out[1:]
     assert head == ['Enc#', 'Payer Name', 'DOS', 'CPT', 'Billed Amt', 'Aprv Amt', 'Alwd Amt', 'Pay Amt', 'Source',
-                    'Sv It Desc', 'Unit Price', 'Fin Class', 'Enc Referring', 'Days from DOS to Tran Dt']
+                    'Unit Price', 'Fin Class', 'Enc Referring', 'Days from DOS to Tran Dt']
+    assert '- Sv It Desc: dropped (free text, which can hold names).' in f[stem + '-deid-record.txt']
     text = f[stem + '-deidentified.csv']
     assert not re.search(r'55[0-9]{5}', text) and not re.search(r'[0-9]{1,2}/[0-9]{1,2}/[0-9]{2,4}', text)
     assert 'SAMPLE USER' not in text
@@ -183,10 +185,12 @@ def review_file():
 
 def test_review_cases():
     name, data = review_file()
-    f = di.run(name, data, None, 3)
+    assert table(di.run(name, data, None, 3)['review-deidentified.csv'])[0] == ['Enc#', 'Payer', 'Amount'], \
+        'the bucket columns aren\'t recognized and Remark is free text, so they drop by default'
+    f = di.run(name, data, {'Remark': 'keep'}, 3)
     out = table(f['review-deidentified.csv'])
     head, rows = out[0], out[1:]
-    assert head == ['Enc#', 'Payer', 'Remark', 'Amount'], 'the bucket columns aren\'t recognized, so they drop by default'
+    assert head == ['Enc#', 'Payer', 'Remark', 'Amount']
     text = f['review-deidentified.csv']
     assert not re.search(r'4410[0-9]{2}', text) and '123456789' not in text and '20260304' not in text and '1931' not in text
     remarks = {r[2] for r in rows}
@@ -213,7 +217,7 @@ def name_leak_file():
         who = '%s %s' % (first, last)
         lines.append(','.join([str(7300 + n), '"%s, %s"' % (last.upper(), first.upper()), '99213', '80.00']
                               + list(PAYER_VALUES.values())
-                              + ['f/u for %s' % who, '%s visit' % who, 'called %s' % first.lower(), '%s to return' % who,
+                              + ['f/u for %s' % who, '%s visit' % who, 'called %s re constructor' % first.lower(), '%s to return' % who,
                                  'saw %s' % who, 'Spoke with Bartholomew Finchwick about %s' % last]))
     return 'leak.csv', ('\n'.join(lines) + '\n').encode()
 
@@ -318,8 +322,8 @@ def outside(log, url):
 def use_page(page, folder, report=SAMPLE_XLSX):
     page.set_input_files('#report-file', str(report))
     page.wait_for_selector('#columns-wrap:not([hidden])', timeout=30000)
-    page.select_option('select[data-col="Remark"]', 'drop')
-    page.locator('#record-text', has_text='- Remark: dropped. Set by hand.').wait_for(state='attached', timeout=30000)
+    page.select_option('select[data-col="Source"]', 'drop')
+    page.locator('#record-text', has_text='- Source: dropped. Set by hand.').wait_for(state='attached', timeout=30000)
     saved = {}
     for kind in ('deidentified', 'record', 'key'):
         with page.expect_download() as d:
@@ -341,8 +345,8 @@ def test_page_makes_no_network_requests(browser, tmp_path):
           f'{log.count(url)}). Files saved: {len(saved)}. Network requests: {len(bad)}. Windows or tabs: {windows}')
     assert windows == 1 and bad == [], bad
     copy = table(saved['sample-cpt-payment-report-deidentified.csv'])
-    assert 'Remark' not in copy[0] and 'Patient Name' not in copy[0] and len(copy) == 64
-    assert '- Remark: dropped. Set by hand.' in saved['sample-cpt-payment-report-deid-record.txt']
+    assert 'Source' not in copy[0] and 'Patient Name' not in copy[0] and len(copy) == 64
+    assert '- Source: dropped. Set by hand.' in saved['sample-cpt-payment-report-deid-record.txt']
 
 
 def test_recorder_catches_a_late_request(browser, tmp_path):
@@ -389,7 +393,7 @@ def test_page_matches_script(browser, case):
     elif case == 'xlsx':
         name, data, ov = SAMPLE_XLSX.name, SAMPLE_XLSX.read_bytes(), {}
     elif case == 'review':
-        (name, data), ov = review_file(), {'Weird': 'year'}
+        (name, data), ov = review_file(), {'Weird': 'year', 'Remark': 'keep'}
     elif case == 'nextgen':
         (name, data), ov = nextgen_file(), {'Tran Dt': 'year'}
     elif case.startswith('leak'):
