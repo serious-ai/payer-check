@@ -175,9 +175,9 @@ ul.plain li{margin:0 0 10px}
 <li><b>Account, encounter, claim and member numbers</b> become random codes. A code isn't made from anything about the patient, and the same number always gets the same code, so lines from one visit stay together.</li>
 <li><b>Every date</b> becomes its year. When a report has a service date and a payment date, the days between them are worked out first and added as a column.</li>
 <li><b>Names, addresses, phone numbers and birth dates</b> are dropped. Ages over 89 show as 90+.</li>
-<li><b>Free text</b> is dropped: notes, comments, memos, messages, reasons, descriptions and remarks, whoever's column they sit in (Provider Comments and Insurance Notes too), and a bare Plan column, which can be a care plan. A column named for codes, like Reason Code, stays.</li>
+<li><b>Free text</b> is dropped: notes, comments, memos, messages, summaries, reasons, descriptions and remarks, whoever's column they sit in (Provider Comments, Insurance Notes and CPT Description too), and a bare Plan column, which can be a care plan. Insurance Plan, Plan Name and Primary Plan stay, and so does a column of reason or remark codes, like Reason Code.</li>
 <li><b>Amounts, codes, payer and provider names</b> stay. Any date, phone number, email or long number typed inside them is replaced. A name typed inside them isn't, so check a payer or provider column that might hold a patient's name before sending.</li>
-<li><b>Columns it doesn't recognize</b> are dropped too, and the record names every dropped column. If you keep one of them by hand, it's checked for names: the words of that row's patient name and any two or more capitalized words in a row become [name], and the record counts them. A single name, or a name in capitals that isn't the row's patient, can still get through, so read the column before sending it.</li>
+<li><b>Columns it doesn't recognize</b> are dropped too, and the record names every dropped column. If you keep one of them by hand, it's checked for names. Each word of that row's patient name becomes [name], accents included. So does a capitalized full name (Jane Doe, J. Doe, Dr. Doe), except in a column named for a payer or a code and its description, like Payer Desc. The record counts them. Any other name, such as a single name, one in lowercase or capitals, or one in another alphabet, can still get through unless it is the row's patient's, so read the column before sending it.</li>
 </ul>
 <p>No AI runs here, only plain rules anyone can read in this page's code. One part stays with you: before sending, make sure nobody at the practice knows of a way the remaining details (a rare procedure, a very small payer) could point to a particular patient.</p>
 </div>
@@ -226,12 +226,18 @@ ul.plain li{margin:0 0 10px}
   var NAME = W('name patient pt guarantor insured responsible party first last middle mi fname lname relative spouse ' +
     'mother father employer emergency contact kin');
   var PERSON = W('patient pt guarantor insured subscriber responsible party relative spouse mother father emergency contact kin');
-  var FREETEXT = W('note notes nte comment comments cmt cmts memo memos message messages msg text narrative reason reasons ' +
-    'desc descr description descriptions remark remarks rmk explanation explain detail details instruction ' +
-    'instructions complaint');
-  var CODE_LAST = W('code codes');            /* Reason Code, Remark Codes: the last word says the column holds codes */
+  var FREETEXT = W('note notes nte comment comments cmt cmts cmnt memo memos message messages msg text narrative reason ' +
+    'reasons rsn desc descr descrip description descriptions remark remarks rmk explanation explain instruction ' +
+    'instructions complaint summary');
+  var CODED_TEXT = W('reason reasons rsn remark remarks rmk');   /* Reason Code, Remark Codes, Adj Reason Cd hold codes */
+  var CODE_LAST = W('code codes cd');
+  var DESCRIBES = W('desc descr descrip description descriptions');
+  var CODE_WORDS = W('cpt hcpcs proc procedure icd dx diagnosis diag drg ndc rev revenue mod modifier modifiers carc rarc sv it ' +
+    'item service svc code codes tos pos');
+  var NAME_SOURCE = W('name first last middle mi fname lname patient pt guarantor insured subscriber');
+  var NOT_NAME = W('type status class category kind relationship rel');
   var PLAN_PAIR = Object.create(null);
-  [PAYER, AMOUNT, ID, ID_SUFFIX, W('name code codes type health benefit benefits')].forEach(function (set) {
+  [PAYER, AMOUNT, ID, ID_SUFFIX, W('name code codes type health benefit benefits primary secondary tertiary')].forEach(function (set) {
     Object.keys(set).forEach(function (w) { if (w !== 'plan') PLAN_PAIR[w] = 1; });
   });
   var FREE_TEXT = 'free text, which can hold names', NAME_FIELD = 'a name or person field';
@@ -259,8 +265,14 @@ ul.plain li{margin:0 0 10px}
     [new RegExp(DATES_IN_TEXT, 'gi'), '[date]', 'dates'],
     [/\b[0-9]{1,3}(?:\.[0-9]{1,3}){3}\b/g, '[number]', 'IP addresses'],
     [/\b[0-9]{6,}\b/g, '[number]', 'long numbers']];
-  var NAME_WORD = /[A-Za-z]+/g;
-  var NAME_RUN = /\b[A-Z][a-z]+(?:,? [A-Z][a-z]+)+\b/g;   /* two or more capitalized words: Jane Doe, Doe, Jane */
+  var LETTER = 'A-Za-z\\u00C0-\\u00D6\\u00D8-\\u00F6\\u00F8-\\u024F';            /* the Latin alphabet, accents included */
+  var UPPER = 'A-Z\\u00C0-\\u00D6\\u00D8-\\u00DE', LOWER = 'a-z\\u00DF-\\u00F6\\u00F8-\\u00FF\\u0100-\\u024F';
+  var CAP_WORD = '[' + UPPER + '](?:[' + LOWER + ']+|\'[' + UPPER + '][' + LOWER + ']+)(?:-[' + UPPER + '][' + LOWER + ']+)?';
+  var INITIAL = '(?:[' + UPPER + ']|Mr|Mrs|Ms|Dr)\\.';
+  var NAME_WORD = new RegExp('[' + LETTER + ']+', 'g');
+  /* a capitalized full name: Jane Doe, Doe, Jane, Jane Q. Doe, J. Doe, Dr. Doe */
+  var NAME_RUN = new RegExp('(?<![' + LETTER + '\'])(?:(?:' + INITIAL + ' )*' + CAP_WORD + '(?:,? (?:' + INITIAL + ' )*' + CAP_WORD +
+    ')+|(?:' + INITIAL + ' )+' + CAP_WORD + ')(?![' + LETTER + '])', 'g');
 
   function tokens(header) {
     return header.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase().replace(/#/g, ' num ').replace(/[^a-z0-9]+/g, ' ').trim().split(' ').filter(Boolean);
@@ -271,7 +283,8 @@ ul.plain li{margin:0 0 10px}
     if (hits(t, AGE).length) return ['age', 'ages over 89 become 90+'];
     if (hits(t, DATE).length || (hits(t, DATE_RANGE).length && hits(t, SERVICE).length)) return ['year', 'a date'];
     /* free text and patient names before provider and payer: Provider Comments is free text, Patient Payer Name a name */
-    if (hits(t, FREETEXT).length && !CODE_LAST[t[t.length - 1]]) return ['drop', FREE_TEXT];
+    var words = t.filter(function (w) { return !/^[0-9]+$/.test(w); }), ft = hits(t, FREETEXT);
+    if (ft.length && !(CODE_LAST[words[words.length - 1]] && hits(ft, CODED_TEXT).length === ft.length)) return ['drop', FREE_TEXT];
     if (t.indexOf('plan') >= 0 && !hits(t, PLAN_PAIR).length) return ['drop', FREE_TEXT];   /* a bare Plan, or a care or treatment plan */
     if (t.indexOf('name') >= 0 && hits(t, PERSON).length) return ['drop', NAME_FIELD];
     if (hits(t, PROVIDER).length) return ['keep', PROVIDER_REASON];
@@ -459,7 +472,13 @@ ul.plain li{margin:0 0 10px}
     }
     throw new Error("couldn't find the row of column headers in the first 30 rows");
   }
-  function scrub(cell, counts, amounts, names) {
+  /* A column named for a payer or a code and its description (Payer Desc, CPT Description, a bare Plan). Kept by
+     hand, it loses the row's patient name, and its capitalized words stay, since they name payers and procedures. */
+  function namesOnly(header) {
+    var t = tokens(header).filter(function (w) { return !/^[0-9]+$/.test(w); });
+    return t.some(function (w) { return PAYER[w] || CODE_WORDS[w]; }) && t.every(function (w) { return PAYER[w] || CODE_WORDS[w] || DESCRIBES[w]; });
+  }
+  function scrub(cell, counts, amounts, names, runs) {
     var text = cell[0];
     if (cell[1] !== null) { counts.dates = (counts.dates || 0) + 1; return '[date]'; }
     if (AMOUNT_LIKE.test(text.trim()) || (amounts && NUMBER.test(text.trim()))) return text;
@@ -471,7 +490,7 @@ ul.plain li{margin:0 0 10px}
     if (names) {
       var k = 0;
       text = text.replace(NAME_WORD, function (w) { if (names[w.toLowerCase()]) { k++; return '[name]'; } return w; });
-      text = text.replace(NAME_RUN, function () { k++; return '[name]'; });
+      if (runs) text = text.replace(NAME_RUN, function () { k++; return '[name]'; });
       if (k) counts.names = (counts.names || 0) + k;
     }
     return text;
@@ -488,7 +507,7 @@ ul.plain li{margin:0 0 10px}
       var rows = got.rows, sheet = got.sheet;
       if (!rows.length) throw new Error('the file has no rows');
       var h = findHeader(rows), width = rows.reduce(function (m, r) { return Math.max(m, r.length); }, 0);
-      var headers = [], seen = {};
+      var headers = [], seen = Object.create(null);
       for (var i = 0; i < width; i++) {
         var name = i < rows[h].length ? rows[h][i][0].trim() : '';
         name = name || 'Column ' + (i + 1);
@@ -515,7 +534,7 @@ ul.plain li{margin:0 0 10px}
         var auto = action;
         if (Object.prototype.hasOwnProperty.call(overrides, name)) { action = overrides[name]; reason = 'set by hand'; }
         var first = filled.length ? filled[0] : null;
-        return { i: i, name: name, action: action, auto: auto, reason: reason, filled: filled.length, scan: auto === 'drop' && action === 'keep', example: !first ? '' : first[1] !== null ? new Date(first[1] * 864e5).toISOString().slice(0, 10) : first[0] };
+        return { i: i, name: name, action: action, auto: auto, reason: reason, filled: filled.length, scan: auto === 'drop' && action === 'keep', runs: !namesOnly(name), example: !first ? '' : first[1] !== null ? new Date(first[1] * 864e5).toISOString().slice(0, 10) : first[0] };
       });
 
       if (seed === undefined || seed === null) seed = randomSeed();   /* the page keeps one per chosen file, so codes hold across changes */
@@ -541,7 +560,10 @@ ul.plain li{margin:0 0 10px}
 
       var inline = {}, missingDays = 0, unreadable = {}, outRows = [];
       var firstCode = cols.filter(function (c) { return c.action === 'code'; })[0] || null;
-      var nameCols = cols.filter(function (c) { return classify(c.name)[1] === NAME_FIELD; }).map(function (c) { return c.i; });
+      var nameCols = cols.filter(function (c) {
+        var t = tokens(c.name);
+        return classify(c.name)[1] === NAME_FIELD && hits(t, NAME_SOURCE).length && !hits(t, NOT_NAME).length;
+      }).map(function (c) { return c.i; });
       body.forEach(function (r, idx) {
         var out = [], names = Object.create(null);
         nameCols.forEach(function (i) { (r[i][0].match(NAME_WORD) || []).forEach(function (w) { if (w.length >= 2) names[w.toLowerCase()] = 1; }); });
@@ -556,7 +578,7 @@ ul.plain li{margin:0 0 10px}
           } else if (a === 'age') {
             var m = cell[1] === null ? /^\s*([0-9]+)/.exec(v) : null;
             v = m ? (parseInt(m[1], 10) > 89 ? '90+' : m[1]) : '';
-          } else v = scrub(cell, inline, c.reason === 'an amount or count', c.scan ? names : null);
+          } else v = scrub(cell, inline, c.reason === 'an amount or count', c.scan ? names : null, c.runs);
           out.push(v);
         });
         if (derived) {
@@ -605,7 +627,9 @@ ul.plain li{margin:0 0 10px}
       else if (a === 'keep') line = 'kept (' + c.reason + ').';
       else line = 'dropped (' + c.reason + ').';
       if (c.reason === 'set by hand') line = line.replace(' (set by hand).', '.').replace(/\.+$/, '') + '. Set by hand.';
-      if (c.scan) line += ' Checked for names, since it would drop by default.';
+      if (c.scan) line += c.runs ? ' Since it would drop by default, this row\'s patient name and any capitalized full name in it ' +
+        'became [name]. Other names can remain.' : ' Since it would drop by default, this row\'s patient name in it became [name]. It names a payer ' +
+        'or code, so its other capitalized words stay. Other names can remain.';
       L.push('- ' + n + ': ' + line);
     });
     if (derived) L.push('- ' + derived + ': added, worked out before the dates were cut' + (missingDays ? ', left blank on ' + plural(missingDays, 'row') + ' missing a date' : '') + '. Only the service year sits beside it, so the ' +

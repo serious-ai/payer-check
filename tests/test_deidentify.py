@@ -252,7 +252,10 @@ def test_payer_columns_stay_for_the_payer_check(header):
     ('Payer', 'keep'), ('Insurance Plan', 'keep'), ('Plan Name', 'keep'), ('Payer Plan', 'keep'), ('Plan Type', 'keep'),
     ('Health Plan', 'keep'), ('Plan ID', 'code'), ('Payer Name', 'keep'), ('Provider Name', 'keep'),
     ('Rendering Provider', 'keep'), ('Enc Referring', 'keep'), ('CPT', 'keep'), ('Claim Status', 'keep'),
-    ('Reason Code', 'keep'), ('Remark Codes', 'keep'), ('Denial Code', 'keep')])
+    ('Reason Code', 'keep'), ('Remark Codes', 'keep'), ('Denial Code', 'keep'), ('Reason Code 1', 'keep'),
+    ('Primary Plan', 'keep'), ('Secondary Plan', 'keep'), ('Note Code', 'drop'), ('Comment Code', 'drop'),
+    ('Claim Detail ID', 'code'), ('Provider Cmnt', 'drop'), ('Proc Descrip', 'drop'), ('Denial Rsn', 'drop'),
+    ('Service Summary', 'drop'), ('Provider Summary', 'drop')])
 def test_free_text_and_name_rules_come_before_provider_and_payer(header, action):
     assert di.classify(header)[0] == action
 
@@ -269,6 +272,42 @@ def test_a_free_text_column_kept_by_hand_loses_names():
     assert {r[out[0].index('Visit Reason')] for r in out[1:]} == {'f/u for [name] [name]'}
     assert re.search(r'Inside kept columns, replaced: [0-9,]+ names\.', rec)
     assert {r[out[0].index('Payer')] for r in out[1:]} == {'SAMPLE PLAN A'}, 'payer columns are not scanned for names'
+
+
+ACCENT_KEEP = {'Payer Desc': 'keep', 'Plan': 'keep', 'Notes': 'keep'}
+
+
+def accent_file():
+    """Made-up rows with accented patient names, a second made-up person named with an initial, title-case payer
+    names under headers that drop by default, person columns that aren't names, and a header that is a built-in
+    JavaScript key. Sample data."""
+    lines = ['Enc#,Patient Name,Patient Type,Employer,Payer Desc,Plan,Notes,constructor']
+    for n in range(6):
+        last, first = [('Núñez', 'José'), ('Brénnavar', 'Zoë')][n % 2]
+        lines.append('%d,"%s, %s",New,Sample Office Supply,Sample Health Gold,Sample Plan Part B,'
+                     '"f/u for %s %s, new patient, office visit, spoke with Tobrin Q. Oskendale and T. Oskendale",x'
+                     % (8100 + n, last, first, first, last))
+    return 'accent.csv', ('\n'.join(lines) + '\n').encode('utf-8')
+
+
+ACCENT_WORDS = re.compile('Núñez|José|Brénnavar|Zoë|Núñ|Brénn|Tobrin|Oskendale')
+
+
+def test_names_with_accents_and_initials_go_and_payer_names_stay():
+    name, data = accent_file()
+    f = di.run(name, data, ACCENT_KEEP, 6)
+    text, rec = f['accent-deidentified.csv'], f['accent-deid-record.txt']
+    out = table(text)
+    col = lambda h: {r[out[0].index(h)] for r in out[1:]}
+    assert not ACCENT_WORDS.search(text) and not ACCENT_WORDS.search(rec)
+    assert col('Notes') == {'f/u for [name] [name], new patient, office visit, spoke with [name] and [name]'}
+    assert col('Payer Desc') == {'Sample Health Gold'} and col('Plan') == {'Sample Plan Part B'}
+    assert '- Payer Desc: kept. Set by hand. Since it would drop by default, this row\'s patient name in it became [name]. ' \
+           'It names a payer or code' in rec
+    assert '- Notes: kept. Set by hand. Since it would drop by default, this row\'s patient name and any capitalized ' \
+           'full name in it became [name].' in rec
+    assert 'Inside kept columns, replaced: 24 names.' in rec
+    assert 'constructor' not in out[0]
 
 
 def test_no_header_row_stops():
@@ -386,7 +425,7 @@ def test_source_has_no_network_code():
     assert "connect-src 'none'" in src and "default-src 'none'" in src
 
 
-@pytest.mark.parametrize('case', ['csv', 'xlsx', 'edge', 'edge-override', 'review', 'nextgen', 'leak', 'leak-keep'])
+@pytest.mark.parametrize('case', ['csv', 'xlsx', 'edge', 'edge-override', 'review', 'nextgen', 'leak', 'leak-keep', 'accent'])
 def test_page_matches_script(browser, case):
     if case == 'csv':
         name, data, ov = SAMPLE_CSV.name, SAMPLE_CSV.read_bytes(), {}
@@ -396,6 +435,8 @@ def test_page_matches_script(browser, case):
         (name, data), ov = review_file(), {'Weird': 'year', 'Remark': 'keep'}
     elif case == 'nextgen':
         (name, data), ov = nextgen_file(), {'Tran Dt': 'year'}
+    elif case == 'accent':
+        (name, data), ov = accent_file(), ACCENT_KEEP
     elif case.startswith('leak'):
         (name, data), ov = name_leak_file(), ({h: 'keep' for h in FREE_TEXT_HEADERS} if case == 'leak-keep' else {})
     else:
@@ -412,6 +453,8 @@ def test_page_matches_script(browser, case):
         assert js[k] == py[k], f'{case}: {k} differs between the page and the script'
     if case.startswith('leak'):
         assert not NAME_WORDS.search(''.join(js.values())), f'{case}: a patient name survived on the page'
+    if case == 'accent':
+        assert not ACCENT_WORDS.search(''.join(js.values())), 'an accented name survived on the page'
 
 
 def test_page_reports_a_damaged_excel_file(browser, tmp_path):
