@@ -687,6 +687,7 @@ NEW_CASES = {'selfpay': (selfpay_file, {}), 'typed3': (lambda: typed_file(3), {}
              'printed': (lambda: printed_file(), {'Claim Status': 'keep'}), 'grouped': (lambda: grouped_file(), {}),
              'across': (lambda: across_file(), {'Notes': 'keep'}), 'across-default': (lambda: across_file(), {}),
              'traps': (lambda: traps_file(), {'Remark': 'keep'}),
+             'split': (lambda: split_file(), {}), 'rr1': (lambda: rr1_file(), {'Remark': 'keep'}),
              'filename': (lambda: ('QUELLWRIGHT ZORVIA cpt payment report.csv', SAMPLE_CSV.read_bytes()), {'Remark': 'keep'})}
 
 
@@ -1009,3 +1010,70 @@ def traps_file():
                                                   for n, c in enumerate(cells)]
     lines += ['%d,SAMPLE PLAN A,y,10.00' % (9650 + n) for n in range(30)]
     return 'traps.csv', ('\n'.join(lines) + '\n').encode('utf-8')
+
+
+# ---------- round 1 review of the follow-up. Every name and row is made up. ----------
+def split_file():
+    lines = ['Enc#,First Name,Last Name,Payer Name,Enc Referring,DOS,Pay Amt']
+    people = [('Zorvia', 'Quellwright'), ('Ambrel', 'Tavisholt'), ('Quenna', 'Brennavar')]
+    for n in range(9):
+        first, last = people[n % 3]
+        payer = 'QUELLWRIGHT ZORVIA' if n % 3 == 1 else 'SAMPLE PLAN A'
+        ref = 'Dr. Ambrel Tavisholt' if n % 3 == 2 else 'Dr. Zorvia Marie Quellwright' if n % 3 == 1 else 'SAMPLE PROVIDER ONE MD'
+        lines.append('%d,%s,%s,%s,%s,01/%02d/2026,10.00' % (9500 + n, first, last, payer, ref, n + 1))
+    return 'split.csv', ('\n'.join(lines) + '\n').encode()
+
+
+def test_rr1_split_name_columns_hide_full_names_in_kept_cells():
+    name, data = split_file()
+    text = pick(di.run(name, data, None, 3), '-deidentified.csv')
+    assert not re.search('Quellwright|Tavisholt|Zorvia|Ambrel', text, re.I), text
+
+
+@pytest.mark.parametrize('head,val,payer,want', [
+    ('Employer Name', 'State of Texas', 'Sample Health of Texas', 'Sample Health of Texas'),
+    ('Patient Name', '"De La Zorvia, Quenna"', 'Clinica De La Sample', 'Clinica De La Sample'),
+    ('Patient Name', '"De La Zorvia, Quenna"', 'QUENNA DE LA ZORVIA', '[name] DE LA [name]')])
+def test_rr1_joining_words_and_employers_make_no_name_pair(head, val, payer, want):
+    lines = ['Enc#,%s,Payer Name,Pay Amt' % head] + ['%d,%s,%s,10.00' % (9400 + n, val, payer) for n in range(3)]
+    out = table(pick(di.run('org.csv', ('\n'.join(lines) + '\n').encode(), None, 3), '-deidentified.csv'))
+    assert {r[1] for r in out[1:]} == {want}
+
+
+@pytest.mark.parametrize('head,cell', [('Procedure', '76497 UNLISTED CT PROCEDURE'), ('Procedure', '38792 SENTINEL LN INJECTION'),
+                                       ('Rendering Provider', '1042 SAMPLE PROVIDER DR'), ('Location', '100 Sample St Office')])
+def test_rr1_codes_providers_and_locations_keep_street_words(head, cell):
+    lines = ['Enc#,%s,Pay Amt' % head] + ['%d,%s,10.00' % (9300 + n, cell) for n in range(3)]
+    out = table(pick(di.run('st.csv', ('\n'.join(lines) + '\n').encode(), None, 3), '-deidentified.csv'))
+    assert {r[1] for r in out[1:]} == {cell}
+
+
+@pytest.mark.parametrize('cell', ['Signature: Z.Quellwright', 'Signature: Zorvia M.Quellwright', 'Patient: Zorvia de la Quellwright',
+                                  'Name: Quellwright , Zorvia', 'Patient: Zorvia Ilsevy Quenna Marie Ambrel Quellwright',
+                                  'Patient: Zorvia Quellwright'])
+def test_rr1_a_labeled_name_goes_whole(cell):
+    lines = ['Enc#,Payer Name,Pay Amt', '9990,"%s",10.00' % cell] + ['%d,SAMPLE PLAN A,10.00' % (9991 + n) for n in range(9)]
+    out = table(pick(di.run('label2.csv', ('\n'.join(lines) + '\n').encode('utf-8'), None, 3), '-deidentified.csv'))
+    got = {r[1] for r in out[1:]} - {'SAMPLE PLAN A'}
+    assert len(got) == 1 and not re.search('Quellwright|Zorvia', got.pop())
+
+
+@pytest.mark.parametrize('addr,want', [('1234-B Elm St', '[address]'), ('1234 1/2 Elm St', '[address]'),
+                                       ('Post Office Box 4471', '[address]'), ('12 Oak Loop', '[address]'), ('88 Sample Plaza', '[address]')])
+def test_rr1_more_street_shapes_in_text_kept_by_hand(addr, want):
+    lines = ['Enc#,Remark', '9200,"x %s y"' % addr]
+    out = table(pick(di.run('more.csv', ('\n'.join(lines) + '\n').encode(), {'Remark': 'keep'}, 3), '-deidentified.csv'))
+    assert out[1][1] == 'x %s y' % want
+
+
+def rr1_file():
+    """Round 1 shapes in one file: labeled names with initials, joining words and no-break spaces, street shapes, codes
+    and provider cells with street words, and a joining-word name. Sample data."""
+    cells = ['Signature: Z.Quellwright', 'Patient: Zorvia de la Quellwright', 'Name: Quellwright , Zorvia',
+             'Patient:\u00a0Zorvia Quellwright', '1234-B Elm St', '1234 1/2 Elm St', 'Post Office Box 4471', '12 Oak Loop',
+             '76497 UNLISTED CT PROCEDURE', '1042 SAMPLE PROVIDER DR', 'QUENNA DE LA ZORVIA', 'Clinica De La Sample']
+    lines = ['Enc#,Patient Name,Employer Name,Payer Name,Procedure,Remark,Pay Amt']
+    for n, c in enumerate(cells):
+        lines.append('%d,"De La Zorvia, Quenna",State of Texas,"%s","%s","%s",10.00' % (9100 + n, c, c, c))
+    lines += ['%d,"Pirrowyn, Ilsevy",State of Texas,Sample Health of Texas,99213,y,10.00' % (9150 + n) for n in range(30)]
+    return 'rr1.csv', ('\n'.join(lines) + '\n').encode('utf-8')

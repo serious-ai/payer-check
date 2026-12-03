@@ -386,4 +386,40 @@ def test_the_restore_key_never_reaches_the_outbox(box, monkeypatch):
     (res,) = dw.run_once(box, seed=3)
     assert res[0] is False
     assert not any('key' in p.name for p in box['outbox'].iterdir())
+    for p in box['outbox'].iterdir():
+        text = p.read_text()
+        assert 'original value' not in text and not any(orig in text for _, orig, _ in pairs if len(orig) >= 5), p.name
     assert len(list(box['keys'].iterdir())) == 1, 'a blocked run puts no key in keys-for-practice either'
+
+
+# ---------- round 1 review of the follow-up ----------
+def test_split_name_columns_are_checked_across_the_copy(monkeypatch):
+    sys.path.insert(0, str(ROOT / 'tests'))
+    import test_deidentify as T
+    name, data = T.split_file()
+    monkeypatch.setattr(di, 'scrub', lambda cell, *args, **kwargs: cell[0])
+    monkeypatch.setattr(di, 'full_names', lambda text, pairs, counts: text)
+    deid = next(v for k, v in di.run(name, data, None, 7).items() if k.endswith('-deidentified.csv'))
+    ok, lines = dw.leak_check(name, data, deid)
+    assert not ok and any('full name' in l for l in failed(lines)), failed(lines)
+
+
+@pytest.mark.parametrize('rows', [
+    'Enc#,Patient City,Location,DOS,Pay Amt\n' + ''.join('%d,Sample Springs,Sample Springs Clinic,01/%02d/2026,10.00\n' % (100 + n, n + 1) for n in range(24)),
+    'Enc#,Patient Type,Visit Type,DOS,Pay Amt\n' + ''.join('%d,New Patient,New Patient Visit,01/%02d/2026,10.00\n' % (100 + n, n + 1) for n in range(24)),
+    'Enc#,Procedure,DOS,Pay Amt\n' + ''.join('%d,76497 - UNLISTED CT PROCEDURE,01/%02d/2026,10.00\n' % (100 + n, n + 1) for n in range(24)),
+    'Enc#,Payer Name,DOS,Pay Amt\n' + ''.join('%d,SAMPLE PLAN A PO BOX 14079,01/%02d/2026,10.00\n' % (100 + n, n + 1) for n in range(24))])
+def test_clean_copies_pass_the_new_checks(rows):
+    data = rows.encode()
+    deid = next(v for k, v in di.run('x.csv', data, None, 7).items() if k.endswith('-deidentified.csv'))
+    ok, lines = dw.leak_check('x.csv', data, deid)
+    assert ok, failed(lines)
+
+
+def test_replacement_tokens_never_count_as_a_raw_value():
+    data = ('Enc#,Notes,Payer Name,DOS,Pay Amt\n' + ''.join(
+        '%d,new address and phone and email,SAMPLE PLAN A see 1234 Elm Street,01/%02d/2026,10.00\n' % (100 + n, n + 1)
+        for n in range(24))).encode()
+    deid = next(v for k, v in di.run('x.csv', data, None, 7).items() if k.endswith('-deidentified.csv'))
+    ok, lines = dw.leak_check('x.csv', data, deid)
+    assert ok, failed(lines)
