@@ -690,6 +690,7 @@ NEW_CASES = {'selfpay': (selfpay_file, {}), 'typed3': (lambda: typed_file(3), {}
              'split': (lambda: split_file(), {}), 'rr1': (lambda: rr1_file(), {'Remark': 'keep'}),
              'joins': (lambda: joins_file(), {}),
              'joining-cells': (lambda: joining_cells_file(), {}),
+             'fallback': (lambda: fallback_file(), {}),
              'filename': (lambda: ('QUELLWRIGHT ZORVIA cpt payment report.csv', SAMPLE_CSV.read_bytes()), {'Remark': 'keep'})}
 
 
@@ -1147,3 +1148,39 @@ def joining_cells_file():
     lines = ['Enc#,Patient Name,Enc Referring,Payer Name,Pay Amt'] + [
         '%d,%s,"%s","%s",10.00' % (8800 + n, p, c, c) for n, (p, c) in enumerate(rows)]
     return 'joining.csv', ('\n'.join(lines) + '\n').encode()
+
+
+# ---------- the fallback: a row whose names give fewer than two counted words pairs all its words, except two
+# joining words together. Every name and row is made up. ----------
+FALLBACK = [('Van Zorvia', 'VAN ZORVIA', '[name] [name]'), ('Van Zorvia', 'Dr. Van Zorvia', 'Dr. [name] [name]'),
+            ('Van Zorvia', 'ZORVIA, VAN', '[name], [name]'), ('Das Zorvia', 'DAS ZORVIA', '[name] [name]'),
+            ('Das Zorvia', 'ZORVIA DAS', '[name] [name]'), ('Le Zorvia', 'LE ZORVIA', '[name] [name]'),
+            ('Del Zorvia', 'DEL ZORVIA', '[name] [name]'), ('Von Zorvia', 'VON ZORVIA', '[name] [name]'),
+            ('Le Van Zorvia', 'LE VAN ZORVIA', '[name] [name] [name]')]
+
+
+@pytest.mark.parametrize('patient,cell,want', FALLBACK)
+def test_a_name_with_too_few_counted_words_pairs_all_its_words(patient, cell, want):
+    out = table(pick(di.run('f.csv', joining_file(patient, cell), None, 3), '-deidentified.csv'))
+    assert {r[1] for r in out[1:]} == {want}
+
+
+def test_the_fallback_cost_a_joining_word_beside_the_name_goes_too():
+    """Accepted cost: for a patient named Van Zorvia, Zorvia Van Lines loses Van as well."""
+    out = table(pick(di.run('f.csv', joining_file('Van Zorvia', 'Zorvia Van Lines'), None, 3), '-deidentified.csv'))
+    assert {r[1] for r in out[1:]} == {'[name] [name] Lines'}
+
+
+@pytest.mark.parametrize('patient,cell', KEPT + [('Das Zorvia', 'Sample Das Clinic of Zorvia')])
+def test_earlier_kept_cells_and_the_far_apart_case_stay_with_the_fallback(patient, cell):
+    out = table(pick(di.run('f.csv', joining_file(patient, cell), None, 3), '-deidentified.csv'))
+    assert {r[1] for r in out[1:]} == {cell}
+
+
+def fallback_file():
+    """Every fallback cell, its cost case and the kept and replaced cells from before, each under its own patient."""
+    rows = [(p, c) for p, c, _ in FALLBACK + REPLACED] + KEPT + [('Van Zorvia', 'Zorvia Van Lines'),
+                                                                ('Das Zorvia', 'Sample Das Clinic of Zorvia')]
+    lines = ['Enc#,Patient Name,Enc Referring,Payer Name,Pay Amt'] + [
+        '%d,%s,"%s","%s",10.00' % (8700 + n, p, c, c) for n, (p, c) in enumerate(rows)]
+    return 'fallback.csv', ('\n'.join(lines) + '\n').encode()

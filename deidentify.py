@@ -515,7 +515,8 @@ def capitals(text, hide):
 def counted_words(text):
     """The words of one name cell that make pairs. Split at commas into parts. A joining word like de or van counts
     only when it ends its part or its part holds nothing else (Das, Le, Van Le), not when it leads into another word
-    (De La Zorvia, Zorvia and Ambrel). So Le Van Zorvia written with no comma pairs only on Zorvia's other words."""
+    (De La Zorvia, Zorvia and Ambrel). A row whose names give fewer than two counted words (Van Zorvia) falls back to
+    pairing all its words except two joining words together."""
     out = []
     for part in text.split(','):
         ws = [w for w in words_of(part) if len(w) >= 2]
@@ -686,9 +687,13 @@ def run(filename, data, overrides=None, seed=None):
     name_cols = [c['i'] for c in cols if c['named']]
     names, pairs = set(), set()                         # every name in the file, not only the row's own
     for r in body:
-        names |= {w for i in name_cols for w in words_of(r[i][0]) if len(w) >= 2}
+        every = [w for i in name_cols for w in words_of(r[i][0]) if len(w) >= 2]
+        names |= set(every)
         ws = [w for i in name_cols for w in counted_words(r[i][0])]   # First Name and Last Name pair up across columns
-        pairs |= {(a, b) for a in ws for b in ws if a != b}
+        if len(set(ws)) >= 2:
+            pairs |= {(a, b) for a in ws for b in ws if a != b}
+        else:                                           # too few counted words (Van Zorvia): pair all but two joining words
+            pairs |= {(a, b) for a in every for b in every if a != b and not (a in CONNECTORS and b in CONNECTORS)}
     for idx, r in enumerate(body):
         out = []
         for c in cols:
@@ -814,8 +819,10 @@ def record(sheet, h, footers, body, cols, derived, missing_days, inline, unreada
           '1. Names: ' + note([c['name'] for c in cols if c['action'] == 'drop' and c['reason'] == NAME_FIELD],
                               'no name column found.')
           + (' In every kept column, two words of one row\'s names from the file\'s name columns that sit side by side, '
-             'or with a middle name or joining words like de between, became [name]. A name word on its own, or two far '
-             'apart, stays. When a name column holds an organization (a plan, a fund), its words are hidden there too.'
+             'or with a middle name or joining words like de between, became [name]. A joining word counts only at the '
+             'end of its part of a name, unless a row\'s names give fewer than two other words, and then every word pairs '
+             'except two joining words together, so a joining word beside the name goes too. A name word on its own, or '
+             'two far apart, stays. When a name column holds an organization (a plan, a fund), its words are hidden there too.'
              if has_names else '')
           + ' Capitalized words and initials after a person label and a colon (Patient:, Name:, Signature: and the '
             'like), up to six with joining words like de between, became [name] in every kept column. A label followed '

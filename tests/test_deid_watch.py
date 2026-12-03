@@ -487,3 +487,19 @@ def test_joining_word_names_block_with_the_name_rule_off(patient, cell, monkeypa
 def test_joining_words_leading_into_a_word_pass_the_watcher(patient, cell, monkeypatch):
     ok, lines = _watch(patient, cell, monkeypatch, False)
     assert ok, failed(lines)
+
+
+# ---------- the fallback for names with too few counted words ----------
+@pytest.mark.parametrize('patient,cell', [
+    ('Van Zorvia', 'VAN ZORVIA'), ('Van Zorvia', 'Dr. Van Zorvia'), ('Van Zorvia', 'ZORVIA, VAN'), ('Das Zorvia', 'DAS ZORVIA'),
+    ('Das Zorvia', 'ZORVIA DAS'), ('Le Zorvia', 'LE ZORVIA'), ('Del Zorvia', 'DEL ZORVIA'), ('Von Zorvia', 'VON ZORVIA'),
+    ('Le Van Zorvia', 'LE VAN ZORVIA'), ('Das Zorvia', 'Sample Das Clinic of Zorvia'), ('"Das, Zorvia"', 'Sample Das Clinic of Zorvia')])
+def test_fallback_names_block_with_the_name_rule_off(patient, cell, monkeypatch):
+    ok, lines = _watch(patient, cell, monkeypatch, True)
+    assert not ok and any('full name' in l for l in failed(lines)), failed(lines)
+
+
+@pytest.mark.parametrize('patient,cell', [('"Van Quellwright, Zorvia"', 'Sample Van Lines Clinic'), ('Le Van Zorvia', 'VAN LE TRUCKING')])
+def test_fallback_keeps_two_joining_words_apart(patient, cell, monkeypatch):
+    ok, lines = _watch(patient, cell, monkeypatch, False)
+    assert ok, failed(lines)

@@ -287,14 +287,18 @@ def leak_check(name, data, deid_csv, record=None, seed=None):
             out |= {w for k, w in enumerate(ws) if w not in joins or k == len(ws) - 1 or all(x in joins for x in ws)}
         return out
     person_cols = [i for i, h in enumerate(rh) if name_column(h) and h not in kept_same]
-    people = set()
+    people = set()                                      # (words, whether two joining words together count)
     for r in every:
         ws = frozenset(w for i in person_cols for w in name_parts(r[i][0]))
         if len(ws) >= 2:
-            people.add(ws)
+            people.add((ws, True))
+        else:                                           # too few counted words (Van Zorvia): all its words, but two
+            ws = frozenset(w for i in person_cols for w in name_tokens(r[i][0]))     # joining words never pair
+            if len(ws) >= 2:
+                people.add((ws, False))
     people = list(people)
     owner = {}
-    for k, ws in enumerate(people):
+    for k, (ws, _) in enumerate(people):
         for w in ws:
             owner.setdefault(w, set()).add(k)
     n = 0
@@ -304,7 +308,8 @@ def leak_check(name, data, deid_csv, record=None, seed=None):
             for w in name_tokens(cell):
                 for k in owner.get(w, ()):
                     seen.setdefault(k, set()).add(w)
-            if any(len(ws) >= 2 for ws in seen.values()):     # two counted words of one row's names in one cell
+            # two counted words of one row's names in one cell, not two joining words alone under the fallback
+            if any(len(ws) >= 2 and (people[k][1] or ws - joins) for k, ws in seen.items()):
                 n += 1
     check('names: no full name from a raw column of names appears anywhere in the copy (%s names checked)'
           % format(len(people), ','), n)
