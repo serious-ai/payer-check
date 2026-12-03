@@ -1,91 +1,71 @@
 Verdict: changes needed
-Reviewed: 941dd3449e0a6b55cf760de2f880d9a561ebafa8
+Reviewed: 71d9b21f5d00a09b0262a45dfec9c74a169a5015
 
-Round 1, December 2, 2026. The brief is `CLAUDE.md` with `reviews/README.md`, and the review rules are the public starter's `REVIEW.md`. Both were read. The diff against main is one commit. It touches `README.md`, `deid_watch.py`, `deidentify.html`, `deidentify.py`, `tests/test_deid_watch.py` and `tests/test_deidentify.py`, and nothing in `scripts/`, `.github/` or the reviewer file. Every probe ran on made-up rows, in process or with a temporary root and outbox. Sample data.
+Round 2, December 2, 2026. Round 1 read `941dd34`, and its text is in the branch history at `7603c5f`. This round covers the one commit since, `71d9b21`. Outside `reviews/` it touches `README.md`, `deid_watch.py`, `deidentify.html`, `deidentify.py`, `tests/test_deid_watch.py` and `tests/test_deidentify.py`, and nothing in `scripts/`, `.github/` or the reviewer file. The brief and the review rules are the ones round 1 read. Every probe ran on made-up rows, in process or with a temporary root and outbox. Sample data.
 
-What holds: a name from another row is hidden in text kept by hand, a full name from a single name column is hidden in payer and provider cells, the planted traps in the audit are replaced, the page and the script write the same bytes, and the key stays out of the outbox on a passing run. Six findings block the merge. Two are leaks that the watcher passes, two take payer, code or provider values out of ordinary cells, one blocks clean files that main passes, and one is wording in the README, page and record.
+All six round 1 findings were acted on, and four are closed outright. Two of the fixes opened something new, and both block the merge. The first follows a fix line this review wrote in round 1, and that line was wrong.
+
+## Round 1 findings, state now
+
+- **Important 1, separate first and last name columns. Fixed.** The split-column file gives `[name] [name]` as the payer and `Dr. [name] [name]` as the referring provider. Under the system Python 3.9.6 with a temporary root the watcher released it with "4 names checked", and the outbox held none of the planted names. `Zorvia Marie Quellwright` becomes `[name] Marie [name]`, and the watcher now fails on two words of one row's names anywhere in a cell.
+- **Important 2, clean copies blocked by the watcher. Fixed for the files round 1 named.** The `Patient City` and `Patient Type` files pass, and so do the four probes where a removed note says address, phone, number or email. The new header rule that did this misses many columns of names, which is the second finding below.
+- **Important 3, name pairs taking payer names. Fixed for employer columns, disclosed for organizations as the builder chose.** `Sample Health of Texas` and `Clinica De La Sample` stay. A `Responsible Party` that holds a plan still turns the payer cells into `[name] [name] [name]`, and `README.md:171` and the record now say so. The joining word part went too far, which is the first finding below.
+- **Important 4, the street rule taking codes and provider cells. Fixed for short street words.** `76497 UNLISTED CT PROCEDURE`, `38792 SENTINEL LN INJECTION`, `1042 SAMPLE PROVIDER DR` and `100 Sample St Office` stay, and the file with a dash after the code passes the watcher. One Nit is left, below.
+- **Important 5, labeled names leaving the surname. Fixed.** Every round 1 cell now gives `[name]` alone: the initial with no space, the lowercase joining word, the space before the comma, the fifth word and the no-break space. A seventh word stays, and the README and the record say so.
+- **Important 6, the address wording. Fixed.** The README, the page and the record name the house number and street word the rule needs, where it runs, and what stays. `1234-B Elm St`, `1234 1/2 Elm St`, `12 Oak Loop`, `Post Office Box 4471` and `Apt. 4B` are now replaced in a payer cell.
+- **Nits.** The key test now fails when a blocked run writes the key to the outbox under another name. The two docstrings, the three points in the description and the README sentence order are fixed. The label rule replacing a non-name is disclosed in the README and under "Still open".
 
 ## Important
 
-1. **A file with separate first and last name columns gets no full-name protection, and the watcher releases it.** `deidentify.py:661-665`, `deidentify.html:711-716`, `deid_watch.py:255-261`.
-   - The file: headers `Enc#,First Name,Last Name,Payer Name,Enc Referring,DOS,Pay Amt`, 24 rows, four made-up patients. One patient's rows have `QUELLWRIGHT ZORVIA` as the payer, and another's have `Dr. Ambrel Tavisholt` as the referring provider. Both are patients on other rows.
-   - The copy keeps `QUELLWRIGHT ZORVIA` and `Dr. Ambrel Tavisholt` as typed. With one `Patient Name` column the same rows give `[name] [name]` and `Dr. [name] [name]`.
-   - Under the system Python 3.9.6, with a temporary root and outbox, the watcher passed the file and put the copy in the outbox. Its report read `PASS  names: no full name from a raw name column appears anywhere in the copy (0 names checked)`.
-   - The record for that run says "A full name from the file's name columns, two of its words side by side, became [name] in every kept column" (`deidentify.py:790`, `deidentify.html:812`). `README.md:171` and the page (`deidentify.html:180`) say the same of any file with a column of names.
-   - Why: the pairs are built from the words of one cell. A cell holding one word gives no pair, and the watcher skips any name cell with fewer than two distinct words.
-   - To fix: pair the words across one row's name columns, in the script, the page and the watcher, and add a split-column file to the tests and the parity cases.
-   - Related, and stated in the README as "side by side": with a word between that the name column doesn't hold (`Zorvia Marie Quellwright` in a payer cell), the cell stays and the watcher passes. The watcher could fail on two words of one name anywhere in a cell.
+1. **A person whose name is or holds a joining word gets no full-name protection, and the watcher passes it.** `deidentify.py:678`, `deidentify.py:520`, `deidentify.html:721`, `deidentify.html:593`, `deid_watch.py:262-265`.
+   - The fix for round 1's third finding leaves every word in `CONNECTORS` (`deidentify.py:106`) out of the pairs, and the watcher subtracts the same 19 words. Several are ordinary surnames and given names: Das, Le, Van, De, La, Du, Da, Di, Dos.
+   - One `Patient Name` column, with another row's referring provider cell holding the name:
+     - patient `Das, Zorvia`, cell `ZORVIA DAS`: stays.
+     - patient `Le, Van`, cell `VAN LE`: stays.
+     - patient `Le, Zorvia`, cell `LE ZORVIA`: stays.
+     - patient `De, Zorvia`, cell `Dr. Zorvia De`: stays.
+   - The watcher passes each file. The round 1 head replaced all four.
+   - With `First Name` of `Zorvia` and `Last Name` of `Das`, a payer cell of `DAS ZORVIA` stays and the watcher passes.
+   - The record for these files says a full name "became [name] in every kept column" (`deidentify.py:804`, `deidentify.html:819`). `README.md:171` says a joining word never makes a pair, and doesn't say whose names that leaves in the copy.
+   - Where it came from: round 1 said to stop a joining word from making a hit on its own and to let joining words sit between the matched words. The commit did that. The line should have been narrower.
+   - A rule that holds, tried in a scratch copy of the script and the watcher:
+     - Keep joining words as name words. Make every pair of one row's name words except a pair of two joining words. When a row's names are nothing but joining words (`Le, Van`), pair those too.
+     - In `full_names`, read a joining word like any other word.
+     - In the watcher, fail a cell that holds two words of one row's names when at least one isn't a joining word, or when that row's names are all joining words.
+   - Guard cells, each checked with that rule in place:
+     - Replaced: `ZORVIA DAS`, `VAN LE`, `LE ZORVIA`, `Dr. Zorvia De`, and `QUENNA DE LA ZORVIA` for a patient named `De La Zorvia, Quenna`. The last becomes four `[name]`, so the case at `tests/test_deidentify.py:1036` that expects `[name] DE LA [name]` changes.
+     - Kept: `Clinica De La Sample` for that same patient, `Sample Health of Texas` beside an employer of `State of Texas`, and `SAMPLE BLUE CROSS PLAN` beside a patient named Cross.
+     - With the de-identifier's name rule switched off, the watcher blocked every cell in the first list and passed every cell in the second.
+     - The other 284 script and watcher tests passed with it. The page needs the same change, and the guards belong in the script tests, the parity cases and the watcher tests.
 
-2. **The watcher's new name check blocks clean copies that main passes.** `deid_watch.py:235-236`, `deid_watch.py:255-261`.
-   - The new check takes its pairs from every removed column whose header has patient, guarantor, insured, subscriber, holder, responsible or name in it, and subtracts nothing. Many of those columns hold no names.
-   - `Patient City` holding `Sample Springs`, beside a kept `Location` of `Sample Springs Clinic`: FAIL on all 24 rows, and the run is blocked under Python 3.9. The copy holds no name.
-   - `Patient Type` holding `New Patient`, beside a kept `Visit Type` of `New Patient Visit`: blocked the same way.
-   - Main's watcher passes both files. The report line and `README.md:199` call the source "a raw name column", and neither the README nor the description names this cost.
-   - To fix: feed the check only from columns of names (a name word in the header, or cells that read as names), and keep city, address, type, status and similar person columns out of it.
-   - A narrower block of the same kind: when a removed column holds the word address (a dropped note that says `address on file`) and a kept cell held a street address, the raw-value check (`deid_watch.py:160-175`) fails on the `[address]` the de-identifier wrote. The same probe with phone, number or email in the note and a phone number, a long number or an email in the kept cell fails the same way on this branch and on main, so those three are Pre-existing. Leaving the replacement words out of that check would close all four.
-
-3. **The name pairs take payer, plan and facility names out of every row when a name column holds an organization or a joining word.** `deidentify.py:661-665`, `deidentify.py:686-687`, `deidentify.html:711-716`, `deidentify.html:732`.
-   - A pair is any two words of one name cell, in either order, joining words included.
-   - `Employer Name` holding `State of Texas` on any row: the README's own payer example `Sample Health of Texas` becomes `Sample Health [name] [name]` on every row.
-   - `Responsible Party` holding `SAMPLE HEALTH PLAN` on some rows: every `Payer Name` cell in the file becomes `[name] [name] [name]`.
-   - `Guarantor Name` holding `WORKERS COMP` on some rows: `SAMPLE WORKERS COMP FUND` becomes `SAMPLE [name] [name] FUND`.
-   - A patient named `De La Zorvia, Quenna`: a facility of `Clinica De La Sample` becomes `Clinica [name] [name] Sample`.
-   - The watcher passes all four, and main kept these cells whole. It errs on the safe side, so this is about what a payer check needs, not a leak. `README.md:171` says only that a single word of a name stays.
-   - To fix, three parts:
-     - Build no pairs from employer columns. `deidentify.py:97` already sets employer aside, but `name_header` lets `Employer Name` feed through its name-word branch at `deidentify.py:421`.
-     - Stop a joining word from `CONNECTORS` (`deidentify.py:105`) from making a hit on its own, and let joining words sit between the two matched words, as initials do, in the script, the page and the watcher. Dropping the connector pairs alone would open a leak: today `QUENNA DE LA ZORVIA` in a payer cell becomes `[name] [name] [name] [name]` only because each neighbouring pair hits, and it has to keep doing so.
-     - Say in the README and the record that an organization typed into a name column hides its words in payer cells.
-
-4. **The street rule replaces a procedure code and its description, and a provider cell, when a short street word follows.** `deidentify.py:135-138`, `deidentify.py:144`, `deidentify.html:284-285`.
-   - The rule reads a number, one to four words and a street word in any case, and `ct`, `ln`, `dr`, `st`, `pl` and `way` are street words.
-   - In a `Procedure` column, kept by default: `76497 UNLISTED CT PROCEDURE` becomes `[address] PROCEDURE`. At the cell level, `71271 LOW DOSE CT LUNG SCREEN`, `78815 PET CT SKULL TO THIGH`, `75571 CARDIAC CT CALCIUM SCORE` and `38792 SENTINEL LN INJECTION` lose the code the same way. `77014 CT SCAN FOR THERAPY GUIDE` stays, since CT follows the number directly, and so does a code with a dash after it.
-   - In a `Rendering Provider` column: `1042 SAMPLE PROVIDER DR` becomes `[address]`.
-   - In a `Location` column: `100 Sample St Office` and `200 Sample Ave Office` both become `[address] Office`, so two sites read as one.
-   - The watcher passes each of those three files. The record counts the street addresses replaced and says nothing else.
-   - The watcher's own street pattern (`deid_watch.py:50-52`) matches the same raw cells, and more. With a dash after the code (`76497 - UNLISTED CT PROCEDURE`, `71271 - LOW DOSE CT LUNG SCREEN`) the de-identifier leaves the cell as typed, and the watcher fails 12 of 24 rows on its street check and blocks the run. Main passes that file.
-   - To fix, one of: leave the rule off in columns whose header names a code or procedure, require a capital and lowercase shape or an address ending for the two- and three-letter street words, or don't read a number that opens a cell in a code column as a house number. Change the watcher's pattern with it. Narrowing the de-identifier alone would leave these cells in the copy for the watcher to block. Add the cells above as guards on both sides.
-
-5. **A labeled name can leave the surname in the copy, and the watcher passes it.** `deidentify.py:183-185`, `deidentify.html:301-303`.
-   - In a `Payer Name` cell, full run, watcher PASS on each:
-     - `Signature: Z.Quellwright` becomes `Signature: [name]Quellwright`, and `Signature: Zorvia M.Quellwright` gives the same. An initial's period with no space after it ends the match.
-     - `Patient: Zorvia de la Quellwright` becomes `Patient: [name] de la Quellwright`. A lowercase joining word ends the match.
-     - `Name: Quellwright , Zorvia` becomes `Name: [name] , Zorvia`. A space before the comma ends the match.
-     - `Patient: Zorvia Maria Ilse Quenna Quellwright` becomes `Patient: [name] Quellwright`. The README states the four-word limit, and the record doesn't.
-   - With a no-break space after the colon the label rule replaces nothing, so a labeled name that isn't in the file's name columns stays.
-   - The record says "Capitalized words after a person label (Patient:, Name:, Signature: and the like) became [name] in every kept column" (`deidentify.py:792`, `deidentify.html:813`). In a column kept by hand the capital-word rule catches the leftover word (a kept `Notes` gives `Signature: [name][name]`), unless the column is named for a payer or a code, where that rule is off (a kept `Payer Desc` gives `Signature: [name]Pirrowyn` and `Patient: [name] de la Pirrowyn`). In a column kept by default nothing does.
-   - To fix: let a word follow an initial's period directly, allow the `CONNECTORS` words between capitalized words, allow spaces before the comma, read a no-break space as a space, and have the record state the limit that remains.
-
-6. **The README, the page and the record say street addresses are replaced, and many are not.** `README.md:171`, `deidentify.html:180`, `deidentify.py:799`, `deidentify.html:817`.
-   - Every record now says "Street addresses and PO boxes typed inside kept text are replaced." The README says "street addresses with a house number", and the page says "street address".
-   - The rule needs one of 27 street words after one to four plain-letter words. These stay as typed, and the watcher passes them: `500 Broadway`, `12 Oak Loop`, `88 Sample Plaza`, `4500 Highway 6`, `1234 Avenue of the Samples`, `1234-B Elm St` and `Post Office Box 4471`.
-   - These are cut short: `1234 Elm Street, Sampleton, TX 78000` becomes `[address], Sampleton, TX 78000`, with the city and ZIP left in a column kept by default. `1234 Elm Street Apt. 4B` becomes `[address] Apt. 4B`, and `1234 1/2 Elm St` becomes `1234 1/[address]`.
-   - A street name with an accent (`1234 Peña Street`) stays in the copy, and there the watcher blocks the run.
-   - The description's "Still open" says an address with no street word isn't caught. The README, the page and the record don't.
-   - To fix: say in all three that the rule needs a house number and a street word such as Street, Ave or Rd, that a city, state and ZIP after it stay, and that other addresses need a look before sending.
+2. **The watcher's new header rule reads no names from many columns of names, five of which the round 1 head checked.** `deid_watch.py:58-61`, `deid_watch.py:266`.
+   - The check reports "0 names checked" and passes for each of these headers:
+     - split columns: `first_name` and `last_name`, `PatientFirstName` and `PatientLastName`, `FName` and `LName`, `Pt First` and `Pt Last`, `First` and `Last`.
+     - single columns: `Member Name`, `patient_name`, `PatientName`, `Pat Name`, `Client Name`.
+   - Nothing leaks from these files today. The de-identifier reads every one of these headers as a name column and replaces the full name in the payer cell. Only the second check is blind.
+   - The evidence is the suite's own method: with the de-identifier's name rule switched off, `QUELLWRIGHT ZORVIA` in a payer cell passes the watcher under each header above. Under `First Name` and `Last Name`, `Patient Name`, `Patient` and `Insured Name` it blocks.
+   - The round 1 head's check blocked the five single-column headers, so the fix for round 1's second finding took that away. `README.md:199` says the check covers "a raw column of names".
+   - Why: the rule's word boundaries don't split at an underscore or between a lowercase and a capital letter, its person words lack member, client and pat, and its list of bare headers lacks first, last, fname and lname.
+   - To fix: split the header into words the way the de-identifier's `tokens` does (`deidentify.py:200`), then match on the words, and widen the two lists.
+   - Guards: each header above gives "4 names checked" on a four-patient file and blocks with the name rule switched off. `Patient City`, `Patient Type` and `Employer Name` still feed nothing, and the four clean files at `tests/test_deid_watch.py:412` still pass.
 
 ## Nit
 
-1. **The key test checks a blocked run by file name only.** `tests/test_deid_watch.py:388`. With the watcher changed, in a scratch copy, to write the key into the outbox on a blocked run under a name without "key" in it, the test passes. The same change on a passing run fails the test, as it should. Give the blocked half the same content check.
-2. **The label rule replaces words that aren't names.** `deidentify.py:184`. `Plan Name: Sample Gold PPO` becomes `Plan Name: [name]`, `PT: Therapeutic Exercise` becomes `PT: [name]`, `Insured: Self` becomes `Insured: [name]` and `Patient: Paid in full` becomes `Patient: [name] in full`. The guard test covers the lowercase `Patient: paid in full` only. It errs on the safe side, and the README could say so.
-3. **Two docstrings still describe the old rule.** `deidentify.py:410` and `deidentify.py:530-531` say a column kept by hand loses the row's patient name. It now loses every name in the file's name columns.
-4. **Three points in the description.** The 28 new tests give `15 failed, 13 passed` against main's code, not 14 passed. "The key kept out of the outbox" is listed under "each red first", and that test passes on main, which already kept the key out. The evidence line names a billing product, where the task behind this change asks for every case to be described generically.
-5. **A sentence in the README now points at the wrong one before it.** `README.md:165`. "A narrow file whose footer fills half its columns is stopped the same way" now follows the sentence about a line left out with the run passing. Move it up beside the sentence about the check stopping the run.
+1. **A place or provider cell with a street word written out in full stops the run.** `deid_watch.py:52-55`, `README.md:171`. A `Location` of `100 Sample Street Office`, a `Facility` of `2000 Sample Parkway` and a referring provider cell ending `12 Elm Avenue` are left as typed by the de-identifier, by design, and the watcher then blocks each file. `100 Sample St Office` passes, and main passes all four. This was graded Important in round 1 and isn't here: the builder made the choice and stated it, the README's watcher paragraph and the description name the check, and it fails closed. `README.md:171` says only that such an address is "not caught, so they need a look". Either say there that the hands-off scrub stops on it, or leave the watcher's street check off in the columns the de-identifier leaves alone.
+2. **The README names fewer columns than the rule leaves.** `README.md:171` says an address in "a code, provider or place column" isn't caught. The rule runs only in payer columns and text kept by hand, so a `Claim Status` cell of `1234 Elm St Apt 4` also stays, and the watcher passes it. The record's "other kept columns" is the exact wording.
 
 ## Pre-existing
 
-- **The Unicode tables differ between the system Python and the page.** `deidentify.py:172`. A capital letter added to Unicode after version 13 isn't a capital to Python 3.9.6: `Patient: Ꟁorvia Quellwright` is unchanged there and becomes `Patient: [name]` on the page and under Python 3.14. The script's own docstring names this gap for letters (`deidentify.py:158-160`), and it now reaches the new capitals class, so the installed watcher and the page can differ on such a name.
-- **A single word of a name in a kept payer or provider cell passes the watcher**, since its older name check subtracts every word that a kept column holds. `deid_watch.py:241-242`. The description lists it under "Still open".
+- **A bare `Surname` header isn't read as a name column.** `deidentify.py:82`. It drops as "not recognized", so with `Given Name` and `Surname` columns no pair is made, a payer cell of `QUELLWRIGHT ZORVIA` stays, and the watcher passes. The record for that file says "1. Names: dropped: Given Name" and that a full name became `[name]`. Main reads the header the same way. `NAME_HEAD` and `NAME_ONLY` (`deidentify.py:102-103`) already list surname, so adding it to `NAME` would close it.
 
 ## Checks
 
-- `python -m pytest -q tests/` gave `372 passed`, which matches the description. `test` and `licenses` pass on the head commit.
-- Red first: the new tests against main's code gave `15 failed, 13 passed` (the fourth Nit). The 15 failures are the tests for the new rules. The 13 that pass are the traps main already covered, the two guards and the key test.
-- The rewritten README sentence about lines left out (`README.md:165`) matches the check at `deid_watch.py:285-288`. With 30 full rows under ten headers, three lines holding only a visit number, a payer and a code were left out and the watcher passed. Three lines holding only a date, an amount and a source were left out and the watcher blocked the run.
-- Page against script at this commit: 360 generated files, with labels, addresses, initials, particles, Cyrillic, decomposed accents and three sets of column choices, were byte-identical in an installed Chrome.
-- Under the system Python 3.9.6 with a temporary root and outbox, four files went through the watcher, and no key reached the outbox:
-  - The sample and the description's across-rows file passed.
-  - The split-column file passed, which is the first Important finding.
-  - The `Patient City` file was blocked, which is the second.
-- The script gave the same output under Python 3.9.6 and 3.14 on 69 label, address and code cells.
-- The changed lines of the README and the page, and the description, have no em dash, en dash or semicolon in prose.
-- `python3 scripts/check_reviews.py` printed the missing-review message before this file was written, and prints the not-ready message with it in place.
+- `python -m pytest -q tests/` gave `399 passed`, which matches the description. `test` and `licenses` pass on the head commit.
+- Red first: the 25 tests added for round 1, run against the round 1 head's code, gave `24 failed, 1 passed`, which matches the description.
+- Page against script at this commit: 450 generated files were byte-identical in an installed Chrome. They held labels, joining words, split and single name columns, organizations in name columns and street shapes, under three sets of column choices.
+- Under the system Python 3.9.6 with a temporary root and outbox, the sample, the across-rows file, the split-column file and the `Patient City` file all passed. The outbox held none of the planted names and no key.
+- The script gave the same output under Python 3.9.6 and 3.14 on 93 label, address and code cells, with the street rule on and off.
+- A 20,000-row file with split name columns took about a second to de-identify and four to five seconds to check, under both Pythons.
+- The rewritten README sentence about lines left out still matches the watcher: three lines with only a visit number, a payer and a code were left out and passed, and three with only a date, an amount and a source were blocked.
+- The changed lines of the README and the page, and the description, have no em dash, en dash or semicolon in prose. The commit message and the description name no product and no local path.
+- `python3 scripts/check_reviews.py` prints the not-ready message with this file in place.
