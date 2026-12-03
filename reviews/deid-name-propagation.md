@@ -1,63 +1,64 @@
-Verdict: changes needed (round 3, owner decides)
-Reviewed: ba4ef98c0d4f625ffa44bb035a91b20d78ae756c
+Verdict: ready
+Reviewed: b0b02b8009fa31d38a0a55c3073cd30bf6efaf53
 
-Round 3, December 2, 2026. Round 1 read `941dd34` and round 2 read `71d9b21`. Their texts are in the branch history at `7603c5f` and `f381750`. This round covers the two commits since, `7d35bad` and `ba4ef98`. Outside `reviews/` they touch `README.md`, `deid_watch.py`, `deidentify.html`, `deidentify.py`, `tests/test_deid_watch.py` and `tests/test_deidentify.py`, and nothing in `scripts/`, `.github/` or the reviewer file. `f381750` touched only this file. The brief is `CLAUDE.md` with `reviews/README.md`, and the review rules are the public starter's `REVIEW.md`, read again for this round. Every probe ran on made-up rows, in process or with a temporary root and outbox. Sample data.
+Confirm-only pass, December 3, 2026. Round 3 read `ba4ef98` and ended "changes needed (round 3, owner decides)" on one Important finding, with two ways to settle it. Its text is in the branch history at `8ed7e70`. On December 3, 2026 the owner chose the first way, the fallback rule, with the cost round 3 measured. This pass records that choice and confirms that `b0b02b8` carries it. It covers only `git diff 8ed7e70 b0b02b8`, which touches `README.md`, `deid_watch.py`, `deidentify.html`, `deidentify.py`, `tests/test_deid_watch.py` and `tests/test_deidentify.py`, and nothing in `scripts/`, `.github/`, the reviewer file, `CLAUDE.md` or `reviews/`. The public starter's `REVIEW.md` allows one such pass after round three, and it adds no findings. The brief is `CLAUDE.md` with `reviews/README.md`. Every probe ran on made-up rows, in process or with a temporary root and outbox. Sample data.
 
-Both round 2 findings are closed for every cell and every header round 2 named, and the narrower joining-word rule holds both of the builder's lists. One finding blocks: the part of round 2's first finding that the narrower rule leaves open, a name written in one cell with no comma. The builder chose that cost and stated it, but the wording understates it and the record says the opposite. This is round three, so the owner decides between the rule under the finding and a plain statement of the cost.
+## The owner's choice
 
-## Round 2 findings, state now
+- **The rule.** When a row's names give fewer than two counted words, every word of those names pairs, except two joining words together. The watcher builds the same set. The code is at `deidentify.py:690-696`, `deidentify.html:734-742`, `deid_watch.py:290-298` and `deid_watch.py:311-312`.
+- **The accepted cost.** A joining word beside the name goes too. For a patient written `Van Zorvia`, `Zorvia Van Lines` becomes `[name] [name] Lines`.
+- **Still open, and disclosed.** `Le Jr, Van` has two counted words without its joining word, so it doesn't fall back and `VAN LE` stays.
 
-- **Important 1, names that are or hold a joining word. Fixed for a name with a comma and for separate name columns. Open for a name in one cell with no comma, which is the finding below.**
-  - Replaced, each under its own patient in a referring provider cell and again in a payer cell: `ZORVIA DAS`, `VAN LE` and `LE ZORVIA` give `[name] [name]`, `Dr. Zorvia De` gives `Dr. [name] [name]`, and `QUENNA DE LA ZORVIA` gives `[name] DE LA [name]`.
-  - Kept as typed, with the watcher passing: `Hospital Santa Quenna de la Sample`, `Santa Zorvia Clinica Popular de Salud`, `TAVISHOLT AND SAMPLE ORTHOPEDICS`, `Clinica De La Sample`, `Sample Van Lines Clinic`, `Clinica Zorvia de Salud`, `Sample Health of Texas` and `SAMPLE BLUE CROSS PLAN`.
-  - `Sample Das Clinic of Zorvia` for a patient named `Das, Zorvia` stays in the copy and the watcher blocks the run.
-  - With the de-identifier's name rule switched off, the watcher blocks every cell in the first list and passes every cell in the second.
-  - `First Name` of `Zorvia` with `Last Name` of `Das` now replaces `DAS ZORVIA`, and `First Name` of `Van` with `Last Name` of `Zorvia` replaces `VAN ZORVIA`.
-  - All of this gave the same result under Python 3.9.6 and 3.14, in process and through the watched folder with a temporary root.
-- **Important 2, the watcher's header rule. Fixed.** `first_name` and `last_name`, `PatientFirstName` and `PatientLastName`, `FName` and `LName`, `Pt First` and `Pt Last`, `First` and `Last`, `Member Name`, `patient_name`, `PatientName`, `Pat Name` and `Client Name` each give "4 names checked" on a four-patient file and block with the name rule switched off. `Patient City`, `Patient Type` and `Employer Name` still feed nothing. A few rarer headers still feed nothing, which is the first Nit below.
-- **Nits.** `README.md:171` and the page now say the hands-off scrub stops on a street word written out in full in a column the street rule leaves alone, and name every kept column other than a payer column. `100 Sample Street Office` in a `Location` column and `1234 Elm Street Apt 4` in a `Claim Status` column block, and `100 Sample St Office` and `1234 Elm St Apt 4` pass, as the wording says.
-- **Pre-existing, a bare `Surname` header. Fixed.** `Given Name` with `Surname` replaces `QUELLWRIGHT ZORVIA` in a payer cell, and the watcher checks 4 names.
+## Round 3 finding, state now
 
-## Important
+**Important 1, a name in one cell with no comma and a joining word in front. Fixed for every cell round 3 named but the `Le Jr, Van` one, which the owner left open, in the shape round 3 tested, one `Patient Name` column.**
 
-1. **A name written in one cell with no comma, with a joining word in front, gets no full-name protection, and the hands-off scrub releases it.** `deidentify.py:515-524`, `deidentify.py:690-691`, `deidentify.html:594-602`, `deid_watch.py:281-294`, `deidentify.py:816-818`, `README.md:171`.
-   - The narrower rule counts a joining word only when it ends its comma part or stands alone. In a cell with no comma, a leading joining word is dropped, and a two-word name is left with one counted word. One word makes no pair. The watcher builds each row's set the same way and skips a row with fewer than two words.
-   - One `Patient Name` column, with the name in a referring provider cell:
-     - patient `Van Zorvia`, cells `VAN ZORVIA`, `Dr. Van Zorvia` and `ZORVIA, VAN`: each stays.
-     - patient `Das Zorvia`, cells `DAS ZORVIA` and `ZORVIA DAS`: each stays. `Sample Das Clinic of Zorvia` stays too and passes, where the comma form blocks.
-     - patients `Le Zorvia`, `Del Zorvia` and `Von Zorvia`, with the same words in the cell: each stays.
-     - patient `Le Van Zorvia`, cells `LE VAN ZORVIA` and `ZORVIA LE`: each stays. This is the README's own example.
-     - patient `Le Jr, Van`, cell `VAN LE`: stays. A suffix after the joining word has the same effect as no comma.
-   - The watcher passes every one of these files. For all but the last its report reads "0 names checked".
-   - Through the watched folder under Python 3.9.6, with a temporary root: a 24-row file with four patients, two of them written `Van Zorvia` and `Le Tavisholt`, was released. The copy in the outbox held `VAN ZORVIA` and `Dr. Le Tavisholt`. The leak report said PASS with "2 names checked". The record said "In every kept column, two words of one row's names from the file's name columns that sit side by side, or with a middle name or joining words like de between, became [name]."
-   - How this relates to round 2: `941dd34` replaced every name cell above, and `7d35bad` replaced all but the `Le Jr` one. `71d9b21` left them all, and that was round 2's first finding, whose examples all had a comma. So the finding is closed for a comma and for separate columns, and open for one cell with no comma. `First Last` in one column is a common export shape, and Van, Le, Del and Von are given names. Main has no full-name rule at all, so nothing here is worse than main. It is graded on round 2's bar: a full name stays, the second check passes it, and the record says it was replaced.
-   - What is stated: `README.md:171` and the description give the cost as a name with leading joining words and no comma that "pairs only on its other words". The example, `Le Van Zorvia`, has one other word, so nothing pairs and the whole name stays. The sentence reads as part of the name being covered. The record (`deidentify.py:816-818`, `deidentify.html:835-837`), the page (`deidentify.html:180`) and `README.md:199` say nothing of it.
-   - A rule that closes it, tried in a scratch copy of the script and the watcher:
-     - In the script: when a row's names give fewer than two counted words, pair every word of two or more letters in that row's names instead, leaving out a pair of two joining words.
-     - In the watcher: the same fallback, and fail a cell that holds that row's one other word with one of its joining words.
-     - Every name cell above but the `Le Jr` one is then replaced, and blocks with the name rule switched off. Both of the builder's lists come out as they do now, and `Sample Das Clinic of Zorvia` blocks in both forms. The 369 script, watcher and command line tests pass. The page was not changed in the scratch copy, and the suite's parity cases still passed against it, so the page needs the same change and a parity case with such a row.
-     - The cost, measured: for a patient written `Van Zorvia`, `Zorvia Van Lines` becomes `[name] [name] Lines`, and `Sample Van Lines Clinic` and `SAMPLE ZORVIA HEALTH` stay. For a patient written `De Zorvia`, `Clinica Zorvia de Salud` becomes `Clinica [name] [name] Salud`, which the comma form `De, Zorvia` already does at this commit. A row whose only name is `De La Zorvia` leaves `Clinica De La Sample` alone and replaces `Hospital de Zorvia`.
-   - Or the owner keeps the rule as it is. Then the README, the page and the record should say it plainly: a two-word name with a joining word in front and no comma (Van Zorvia, Le Zorvia) stays whole in a kept cell, and the leak check does not look for it.
+- Replaced, each under its own patient in a referring provider cell and again in a payer cell:
+  - patient `Van Zorvia`: `VAN ZORVIA` gives `[name] [name]`, `Dr. Van Zorvia` gives `Dr. [name] [name]` and `ZORVIA, VAN` gives `[name], [name]`.
+  - patient `Das Zorvia`: `DAS ZORVIA` and `ZORVIA DAS` give `[name] [name]`.
+  - patients `Le Zorvia`, `Del Zorvia` and `Von Zorvia`, with the same words in the cell: each gives `[name] [name]`.
+  - patient `Le Van Zorvia`: `LE VAN ZORVIA` gives `[name] [name] [name]` and `ZORVIA LE` gives `[name] [name]`.
+- With the de-identifier's name rule switched off, the watcher blocks every one of those files. With the rule on, each passes with "1 names checked", where round 3 read "0 names checked".
+- `Sample Das Clinic of Zorvia` holds the two words apart, so the copy keeps it and the watcher blocks the run, for patient `Das Zorvia` and for `Das, Zorvia`, with the name rule on or off. Round 3 asked for a block in both forms.
+- `Le Jr, Van` with `VAN LE`: the cell stays and the watcher passes, as the owner accepted. `VAN LE JR` under the same patient gives `[name] LE [name]`.
+- Through the watched folder under Python 3.9.6 and 3.14, with a temporary root: a 24-row file built like round 3's, with four patients, two of them written `Van Zorvia` and `Le Tavisholt`.
+  - On `8ed7e70`'s code it was released with `VAN ZORVIA` and `Dr. Le Tavisholt` in the copy and "2 names checked".
+  - On `b0b02b8` the released copy holds `[name] [name]`, `Dr. [name] [name]` and `[name] [name] Lines`, and keeps `Sample Van Lines Clinic`. The report says "4 names checked", and no key reached the outbox.
+  - With the name rule switched off, the outbox holds only a blocked report.
 
-## Nit
+## Earlier lists
 
-1. **The watcher's header rule still reads no names from some name headers the de-identifier reads.** `deid_watch.py:59-64`. `Holder First` and `Holder Last`, `Father First` and `Father Last`, `Mother First` and `Mother Last`, `Policyholder First` and `Policyholder Last`, `Dependent FName` and `Dependent LName`, `Parent FName` and `Parent LName`, and a bare `Holder`, `Kin`, `Patient Alias` or `Patient Nickname` each give "0 names checked" and pass with the name rule switched off. Nothing leaks from these files today, since the de-identifier reads each header as a name column and replaces the full name. This is the same pattern as round 2's second finding, in headers far less common than the ten it named. The bare words lack holder, policyholder, mother, father and kin, the person words lack dependent and parent, and the name words lack alias, nickname and family.
-2. **The watcher counts any header with the word name, and the comment and the description say it needs a person word.** `deid_watch.py:57-58`, `deid_watch.py:74`. The `| {'name'}` lets `Group Name`, `Company Name` and `Account Name` feed the check. The de-identifier reads those headers as name columns too, so the two agree. The new effect: a dropped `Group Name` holding `Sample Texas Regional` beside a kept payer of `Sample Health Plan Network of Texas` leaves a clean copy, and the watcher blocks it. `71d9b21` and main pass that file. This is the kind round 1's second finding named, and it is graded lower here because it fails closed, it needs two shared words apart in one cell, and the de-identifier already replaces the same two words when they sit side by side. Either keep the behavior and correct the comment and the description, or ask for a person word as they say.
+- **Replaced, each in a referring provider cell and a payer cell.** `ZORVIA DAS`, `VAN LE` and `LE ZORVIA` give `[name] [name]`, `Dr. Zorvia De` gives `Dr. [name] [name]`, and `QUENNA DE LA ZORVIA` gives `[name] DE LA [name]`. The watcher blocks each with the name rule switched off.
+- **Kept as typed, with the watcher passing.** `Hospital Santa Quenna de la Sample`, `Santa Zorvia Clinica Popular de Salud`, `TAVISHOLT AND SAMPLE ORTHOPEDICS`, `Clinica De La Sample`, `Sample Van Lines Clinic`, `Clinica Zorvia de Salud`, `Sample Health of Texas` and `SAMPLE BLUE CROSS PLAN`.
+- **Under the fallback, two joining words together never pair.** For patient `Le Van Zorvia`, `VAN LE TRUCKING` and `Sample Le Van Clinic` stay. For a row whose only name is `De La Zorvia`, `Clinica De La Sample` stays. The watcher passes all three.
+- **The cost matches round 3's measure.**
+  - Patient `Van Zorvia`: `Zorvia Van Lines` becomes `[name] [name] Lines`, and `Sample Van Lines Clinic` and `SAMPLE ZORVIA HEALTH` stay.
+  - Patient `De Zorvia`: `Clinica Zorvia de Salud` becomes `Clinica [name] [name] Salud`, as the comma form `De, Zorvia` already did.
+  - A row whose only name is `De La Zorvia`: `Hospital de Zorvia` becomes `Hospital [name] [name]`.
+  - Where the two words sit apart in a kept cell (`Zorvia Health of Van Nuys` for patient `Van Zorvia`), the copy keeps the cell and the watcher blocks the run, the same way as `Sample Das Clinic of Zorvia`.
+- **Nothing else moved.** Of 55 probe rows run on both commits, the 31 that changed all hold a name that falls back. The other 24 gave the same copy and the same watcher result on `8ed7e70` and `b0b02b8`. A one-word name, `Zorvia Q`, `Q. Zorvia` and `Zorvia Zorvia` make no pair in either tool.
 
-## Pre-existing
+## Wording
 
-- **A name header in capitals with no separator isn't read as a name column.** `deidentify.py:200-202`. `PATIENTNAME` and `PTNAME` drop as "not recognized", so no pair is made, a payer cell of `QUELLWRIGHT ZORVIA` stays, and the watcher passes with "0 names checked". `PATIENT_NAME` and `PatientName` are read. Main reads the two headers the same way.
-- **The de-identifier doesn't read `Pat First` and `Pat Last`, `Client Nm`, `Subscriber First` and `Subscriber Last`, or `Member FName` and `Member LName` as name columns.** `deidentify.py:82-86`. It drops or codes them and makes no pairs, so a payer cell of `QUELLWRIGHT ZORVIA` stays. The watcher now reads these headers and blocks the run, so nothing is released. Main reads them the same way.
+- **`README.md:171`.** Each statement held in a probe: the fallback and its condition, two joining words never pairing, the cost with `Zorvia Van Lines`, and `Le Jr, Van` staying. The sentence round 3 called an understatement is gone.
+- **The record, `deidentify.py:821-825` and `deidentify.html:840-843`.** It gives the rule, the two joining words left out and the cost, in the same words in the script and the page. For these rows it now says what happened.
+- **The page, `deidentify.html:180`.** The short form gives the rule and the cost with the same example. It leaves out the two joining words that never pair and the `Le Jr, Van` case. Its closing sentence still says any other name typed into a kept column isn't caught.
+- **The description.** It gives the fallback as the owner's choice with its cost, and lists `Le Jr, Van` under what is still open.
+
+## Reach of the rule, for the owner
+
+Not graded, since this pass adds no findings and neither item is worse than at `8ed7e70`.
+
+- **The rule counts a row's names across every name column.** A `Patient Name` of `Van Zorvia` beside a `Guarantor Name` of `Mai Zorvia` gives two counted words, so the row doesn't fall back. `VAN ZORVIA` then stays in a referring provider cell and a payer cell, and the watcher passes. When the guarantor is the patient (`Van Zorvia` or `Zorvia, Van`), the cell is replaced. The README says "a row's names" and its examples hold one name.
+- **The watcher reads a bare `Guarantor` column of `Self` or `Mother` as names, and the de-identifier doesn't.** On such a file the copy is right, since the de-identifier falls back and replaces `VAN ZORVIA`. The watcher's set for the row holds two counted words, so with the name rule switched off it passes the file. This is the pattern of round 3's two Nits.
 
 ## Checks
 
-- `python -m pytest -q -rs tests/` gave `451 passed` with none skipped, which matches the description.
-- Page against script, the suite: 30 parity cases for the de-identifier, all byte-identical. Main has 23, so seven are new on this branch, which matches the description.
-- Page against script, generated here: 1,500 files were byte-identical in Chromium 158. They held joining words in every position, name cells with and without a comma, separate name columns under six sets of headers, labels, initials, Cyrillic, and accents typed both ways, with and without a Notes column kept by hand. The script gave the same bytes for all 1,500 under Python 3.9.6 and 3.14. The description's 4,800 generated files can't be re-run from the repository, so this is a separate run and not a repeat of it.
-- Red first, round 2's tests: the 24 test ids that `7d35bad` added or changed, run on `71d9b21`'s code, gave `20 failed, 4 passed`. The description says `20 failed, 5 passed`.
-- Red first, the narrower rule: the 30 test ids that `ba4ef98` added or changed, run on `7d35bad`'s code, gave `5 failed, 25 passed`. The five are the cells the wider rule got wrong: three of the kept list and the two that expect `[name] DE LA [name]`. The description gives no figure for this step.
-- Header sweep: 822 made-up headers went through the de-identifier's name-column rule and the watcher's. The two Nits and the second Pre-existing item are what differed.
-- Under Python 3.9.6 with a temporary root and outbox: each replaced cell and each kept cell was released as listed above, the `Sample Das Clinic of Zorvia` file left only a blocked report in the outbox, the sample passed, and no key reached the outbox.
-- A 20,000-row file with separate name columns took 0.6 seconds to de-identify and 2.4 to 3.3 seconds to check, under both Pythons.
-- The changed lines of the README and the page have no em dash, en dash or semicolon in prose. The two commit messages and the changed lines name no local path.
-- `python3 scripts/check_reviews.py` prints the not-ready message with this file in place.
+- `python -m pytest -q -rs tests/` under Python 3.14 gave `484 passed` with none skipped, which matches the description.
+- Red first: the 33 test ids `b0b02b8` added, run on `8ed7e70`'s code, gave `20 failed, 13 passed`. The description gives no figure for this step.
+- Page against script, the suite: 31 parity cases for the de-identifier, all byte-identical. Main has 23, so eight are new on this branch, which matches the description.
+- Page against script, generated here: 1,555 files were byte-identical in Chromium 158. They are the 55 probe files and 1,500 generated ones with joining words in every position, with and without a comma, under one name column, first and last name columns, and a guarantor column of names or of flags.
+- Watcher against script on those 1,500: the name rule changed the copy in 1,207. With the rule switched off the watcher blocked 1,204 of them. Two of the three it passed have a bare `Guarantor` column of flags, the second item above. The third has a dropped `Payer Name` column read as names, which is round 3's second Nit.
+- The 55 probe rows gave the same results under Python 3.9.6 and 3.14.
+- Gate: the test diff removes no line and adds no skip. Nothing under `scripts/`, `.github/` or `.claude/` changed, and `python3 scripts/check_reviews.py` prints the ok line with this file in place.
+- The changed lines of the README and the page have no em dash, en dash or semicolon in prose. The commit message and the changed lines name no local path.
