@@ -344,3 +344,162 @@ def test_a_narrow_footer_that_fills_half_the_columns_blocks_the_run():
     lines = ['Enc#,Payer Name,Pay Amt,Fin Class'] + ['%d,SAMPLE PLAN A,30.00,Commercial' % (9800 + n) for n in range(12)]
     lines.append(',Prepared for TAVISHOLT AMBREL,300.00,')
     assert _blocked(('\n'.join(lines) + '\n').encode())
+
+
+# ---------- names across the whole copy, street addresses and the restore key ----------
+def test_a_name_from_any_row_anywhere_in_the_copy_is_caught(monkeypatch):
+    sys.path.insert(0, str(ROOT / 'tests'))
+    import test_deidentify as T
+    name, data = T.across_file()
+    monkeypatch.setattr(di, 'scrub', lambda cell, *args, **kwargs: cell[0])
+    monkeypatch.setattr(di, 'full_names', lambda text, pairs, counts: text, raising=False)
+    deid = next(v for k, v in di.run(name, data, None, 7).items() if k.endswith('-deidentified.csv'))
+    ok, lines = dw.leak_check(name, data, deid)
+    assert not ok and any('full name' in l for l in failed(lines)), failed(lines)
+
+
+def test_a_street_address_in_the_copy_is_caught(monkeypatch):
+    data = b'Enc#,Payer Name,DOS,Pay Amt\n' + b''.join(b'%d,SAMPLE PLAN A 1234 Elm Street,01/%02d/2026,10.00\n' % (100 + n, n + 1)
+                                                       for n in range(25))
+    monkeypatch.setattr(di, 'scrub', lambda cell, *args, **kwargs: cell[0])
+    deid = next(v for k, v in di.run('x.csv', data, None, 7).items() if k.endswith('-deidentified.csv'))
+    ok, lines = dw.leak_check('x.csv', data, deid)
+    assert not ok and any('street address' in l for l in failed(lines)), failed(lines)
+
+
+def test_the_restore_key_never_reaches_the_outbox(box, monkeypatch):
+    box['gate'].write_text('armed\n')
+    drop(box, name='a cpt payment report.csv')
+    (res,) = dw.run_once(box, seed=3)
+    assert res[0] is True
+    key = next(box['keys'].iterdir()).read_text()
+    pairs = [l.split(',') for l in key.splitlines()[1:]]
+    assert pairs and all(len(p) == 3 for p in pairs)
+    for p in box['outbox'].iterdir():
+        assert 'key' not in p.name, p.name
+        text = p.read_text()
+        assert 'original value' not in text and not any(orig in text for _, orig, _ in pairs if len(orig) >= 5), p.name
+    monkeypatch.setattr(dw.di, 'scrub', lambda cell, *args, **kwargs: cell[0])
+    real = di.run
+    monkeypatch.setattr(dw.di, 'run', lambda n, d, o=None, s=None: real(n, d, {'Enc#': 'keep'}, s))
+    drop(box, name='b cpt payment report.csv')
+    (res,) = dw.run_once(box, seed=3)
+    assert res[0] is False
+    assert not any('key' in p.name for p in box['outbox'].iterdir())
+    for p in box['outbox'].iterdir():
+        text = p.read_text()
+        assert 'original value' not in text and not any(orig in text for _, orig, _ in pairs if len(orig) >= 5), p.name
+    assert len(list(box['keys'].iterdir())) == 1, 'a blocked run puts no key in keys-for-practice either'
+
+
+# ---------- round 1 review of the follow-up ----------
+def test_split_name_columns_are_checked_across_the_copy(monkeypatch):
+    sys.path.insert(0, str(ROOT / 'tests'))
+    import test_deidentify as T
+    name, data = T.split_file()
+    monkeypatch.setattr(di, 'scrub', lambda cell, *args, **kwargs: cell[0])
+    monkeypatch.setattr(di, 'full_names', lambda text, pairs, counts: text)
+    deid = next(v for k, v in di.run(name, data, None, 7).items() if k.endswith('-deidentified.csv'))
+    ok, lines = dw.leak_check(name, data, deid)
+    assert not ok and any('full name' in l for l in failed(lines)), failed(lines)
+
+
+@pytest.mark.parametrize('rows', [
+    'Enc#,Patient City,Location,DOS,Pay Amt\n' + ''.join('%d,Sample Springs,Sample Springs Clinic,01/%02d/2026,10.00\n' % (100 + n, n + 1) for n in range(24)),
+    'Enc#,Patient Type,Visit Type,DOS,Pay Amt\n' + ''.join('%d,New Patient,New Patient Visit,01/%02d/2026,10.00\n' % (100 + n, n + 1) for n in range(24)),
+    'Enc#,Procedure,DOS,Pay Amt\n' + ''.join('%d,76497 - UNLISTED CT PROCEDURE,01/%02d/2026,10.00\n' % (100 + n, n + 1) for n in range(24)),
+    'Enc#,Payer Name,DOS,Pay Amt\n' + ''.join('%d,SAMPLE PLAN A PO BOX 14079,01/%02d/2026,10.00\n' % (100 + n, n + 1) for n in range(24))])
+def test_clean_copies_pass_the_new_checks(rows):
+    data = rows.encode()
+    deid = next(v for k, v in di.run('x.csv', data, None, 7).items() if k.endswith('-deidentified.csv'))
+    ok, lines = dw.leak_check('x.csv', data, deid)
+    assert ok, failed(lines)
+
+
+def test_replacement_tokens_never_count_as_a_raw_value():
+    data = ('Enc#,Notes,Payer Name,DOS,Pay Amt\n' + ''.join(
+        '%d,new address and phone and email,SAMPLE PLAN A see 1234 Elm Street,01/%02d/2026,10.00\n' % (100 + n, n + 1)
+        for n in range(24))).encode()
+    deid = next(v for k, v in di.run('x.csv', data, None, 7).items() if k.endswith('-deidentified.csv'))
+    ok, lines = dw.leak_check('x.csv', data, deid)
+    assert ok, failed(lines)
+
+
+# ---------- round 2 review of the follow-up ----------
+@pytest.mark.parametrize('heads', [('first_name', 'last_name'), ('PatientFirstName', 'PatientLastName'), ('FName', 'LName'),
+                                   ('Pt First', 'Pt Last'), ('First', 'Last'), ('Member Name',), ('patient_name',), ('PatientName',),
+                                   ('Pat Name',), ('Client Name',), ('Given Name', 'Surname')])
+def test_columns_of_names_under_any_header_feed_the_whole_copy_check(heads, monkeypatch):
+    vals = ['Zorvia', 'Quellwright'] if len(heads) == 2 else ['"Quellwright, Zorvia"']
+    data = ('Enc#,%s,Payer Name,DOS,Pay Amt\n' % ','.join(heads) + ''.join(
+        '%d,%s,QUELLWRIGHT ZORVIA,01/%02d/2026,10.00\n' % (100 + n, ','.join(vals), n + 1) for n in range(6))).encode()
+    monkeypatch.setattr(di, 'full_names', lambda text, pairs, counts: text)
+    deid = next(v for k, v in di.run('x.csv', data, None, 7).items() if k.endswith('-deidentified.csv'))
+    ok, lines = dw.leak_check('x.csv', data, deid)
+    assert not ok and any('full name' in l for l in failed(lines)), failed(lines)
+
+
+@pytest.mark.parametrize('val,cell', [('"Das, Zorvia"', 'ZORVIA DAS'), ('"Le, Van"', 'VAN LE')])
+def test_names_with_joining_words_are_checked_across_the_copy(val, cell, monkeypatch):
+    data = ('Enc#,Patient Name,Payer Name,DOS,Pay Amt\n' + ''.join(
+        '%d,%s,%s,01/%02d/2026,10.00\n' % (100 + n, val, cell, n + 1) for n in range(6))).encode()
+    monkeypatch.setattr(di, 'full_names', lambda text, pairs, counts: text)
+    deid = next(v for k, v in di.run('x.csv', data, None, 7).items() if k.endswith('-deidentified.csv'))
+    ok, lines = dw.leak_check('x.csv', data, deid)
+    assert not ok and any('full name' in l for l in failed(lines)), failed(lines)
+
+
+@pytest.mark.parametrize('head,val,payer', [('Patient Name', '"De La Zorvia, Quenna"', 'Clinica De La Sample'),
+                                            ('Employer Name', 'State of Texas', 'Sample Health of Texas'),
+                                            ('Patient Name', '"Cross, Zorvia"', 'SAMPLE BLUE CROSS PLAN')])
+def test_joining_words_and_single_words_pass_the_whole_copy_check(head, val, payer):
+    data = ('Enc#,%s,Payer Name,DOS,Pay Amt\n' % head + ''.join(
+        '%d,%s,%s,01/%02d/2026,10.00\n' % (100 + n, val, payer, n + 1) for n in range(6))).encode()
+    deid = next(v for k, v in di.run('x.csv', data, None, 7).items() if k.endswith('-deidentified.csv'))
+    ok, lines = dw.leak_check('x.csv', data, deid)
+    assert ok and payer in deid, failed(lines)
+
+
+# ---------- joining words count only at the end of a name part ----------
+def _watch(patient, cell, monkeypatch, rule_off):
+    sys.path.insert(0, str(ROOT / 'tests'))
+    import test_deidentify as T
+    data = T.joining_file(patient, cell)
+    if rule_off:
+        monkeypatch.setattr(di, 'full_names', lambda text, pairs, counts: text)
+    deid = next(v for k, v in di.run('j.csv', data, None, 7).items() if k.endswith('-deidentified.csv'))
+    return dw.leak_check('j.csv', data, deid)
+
+
+@pytest.mark.parametrize('patient,cell', [
+    ('"Das, Zorvia"', 'ZORVIA DAS'), ('"Le, Van"', 'VAN LE'), ('"Le, Zorvia"', 'LE ZORVIA'), ('"De, Zorvia"', 'Dr. Zorvia De'),
+    ('"De La Zorvia, Quenna"', 'QUENNA DE LA ZORVIA'), ('"Das, Zorvia"', 'Sample Das Clinic of Zorvia')])
+def test_joining_word_names_block_with_the_name_rule_off(patient, cell, monkeypatch):
+    ok, lines = _watch(patient, cell, monkeypatch, True)
+    assert not ok and any('full name' in l for l in failed(lines)), failed(lines)
+
+
+@pytest.mark.parametrize('patient,cell', [
+    ('"De La Zorvia, Quenna"', 'Hospital Santa Quenna de la Sample'), ('"De La Zorvia, Quenna"', 'Santa Zorvia Clinica Popular de Salud'),
+    ('Zorvia and Ambrel Tavisholt', 'TAVISHOLT AND SAMPLE ORTHOPEDICS'), ('"De La Zorvia, Quenna"', 'Clinica De La Sample'),
+    ('"Van Quellwright, Zorvia"', 'Sample Van Lines Clinic'), ('"Das, Zorvia"', 'Clinica Zorvia de Salud'),
+    ('"De La Zorvia, Quenna"', 'Sample Health of Texas'), ('"Cross, Zorvia"', 'SAMPLE BLUE CROSS PLAN')])
+def test_joining_words_leading_into_a_word_pass_the_watcher(patient, cell, monkeypatch):
+    ok, lines = _watch(patient, cell, monkeypatch, False)
+    assert ok, failed(lines)
+
+
+# ---------- the fallback for names with too few counted words ----------
+@pytest.mark.parametrize('patient,cell', [
+    ('Van Zorvia', 'VAN ZORVIA'), ('Van Zorvia', 'Dr. Van Zorvia'), ('Van Zorvia', 'ZORVIA, VAN'), ('Das Zorvia', 'DAS ZORVIA'),
+    ('Das Zorvia', 'ZORVIA DAS'), ('Le Zorvia', 'LE ZORVIA'), ('Del Zorvia', 'DEL ZORVIA'), ('Von Zorvia', 'VON ZORVIA'),
+    ('Le Van Zorvia', 'LE VAN ZORVIA'), ('Das Zorvia', 'Sample Das Clinic of Zorvia'), ('"Das, Zorvia"', 'Sample Das Clinic of Zorvia')])
+def test_fallback_names_block_with_the_name_rule_off(patient, cell, monkeypatch):
+    ok, lines = _watch(patient, cell, monkeypatch, True)
+    assert not ok and any('full name' in l for l in failed(lines)), failed(lines)
+
+
+@pytest.mark.parametrize('patient,cell', [('"Van Quellwright, Zorvia"', 'Sample Van Lines Clinic'), ('Le Van Zorvia', 'VAN LE TRUCKING')])
+def test_fallback_keeps_two_joining_words_apart(patient, cell, monkeypatch):
+    ok, lines = _watch(patient, cell, monkeypatch, False)
+    assert ok, failed(lines)

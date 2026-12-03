@@ -20,7 +20,7 @@ headers only, never a cell value. Output files are named by run time and words f
 name can't carry a patient name into the outbox, and the leak check confirms the copy and record are the same
 whatever the file and its first sheet are called.
 """
-import argparse, csv, hashlib, io, os, re, secrets, shutil, subprocess, sys, time, zipfile
+import argparse, csv, hashlib, io, os, re, secrets, shutil, subprocess, sys, time, unicodedata, zipfile
 from datetime import datetime
 from pathlib import Path
 
@@ -28,7 +28,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import deidentify as di  # noqa: E402
 
-WATCH_VERSION = '0.2.0'
+WATCH_VERSION = '0.3.0'
 SETTLE_SECONDS = 20                 # a file must sit unchanged this long (a download still in progress is skipped)
 PARTIAL = re.compile(r'\.(crdownload|download|part|partial|tmp)$|^~\$|^\.', re.I)
 OK_EXT = re.compile(r'\.(csv|xlsx|txt)$', re.I)
@@ -47,7 +47,32 @@ PATTERNS = {
     'phone number': re.compile(r'(?:\([0-9]{3}\) ?|\b[0-9]{3}[-. ])[0-9]{3}[-. ][0-9]{4}\b'),
     'IP address': re.compile(r'\b[0-9]{1,3}(?:\.[0-9]{1,3}){3}\b'),
     'full or partial date': DATE_IN_TEXT,
+    # a house number and a street word written out in full. Short forms (St, Ct, Dr, Ln) also name procedures and
+    # providers (UNLISTED CT PROCEDURE), and a PO box in a payer cell is the payer's, so neither is checked here.
+    'street address': re.compile(
+        r'\b[0-9]{1,6}\s+(?:[\w.\'-]+\s+){1,5}?(?:street|avenue|road|boulevard|drive|lane|court|parkway|highway|circle|'
+        r'terrace|trail)\b', re.I),
 }
+TOKENS = re.compile(r'\[(?:name|date|phone|email|link|number|address)\]')    # what the de-identifier writes in place
+# a column of names: a name word with a person word (First Name, PatientName, Guarantor Name), or person words alone
+# (Guarantor 2, Pt First, Surname), never an employer. Headers split into words at case changes and underscores.
+NAME_WORDS = {'name', 'nm', 'fname', 'lname', 'surname'}
+PERSON_WORDS = {'patient', 'pt', 'pat', 'guarantor', 'insured', 'subscriber', 'holder', 'policyholder', 'responsible',
+                'party', 'relative', 'spouse', 'mother', 'father', 'emergency', 'contact', 'kin', 'first', 'last',
+                'middle', 'full', 'legal', 'preferred', 'given', 'member', 'client'}
+BARE_WORDS = {'patient', 'pt', 'pat', 'guarantor', 'insured', 'subscriber', 'responsible', 'party', 'emergency',
+              'contact', 'spouse', 'relative', 'name', 'first', 'last', 'middle', 'given', 'fname', 'lname', 'surname'}
+
+
+def header_words(h):
+    h = re.sub(r'([a-z])([A-Z])', r'\1 \2', h)
+    return [w for w in re.split(r'[^a-z0-9]+', h.lower()) if w and not w.isdigit()]
+
+
+def name_column(h):
+    ws = set(header_words(h))
+    return bool(ws) and 'employer' not in ws and bool((ws & NAME_WORDS and ws & (PERSON_WORDS | {'name'}))
+                                                      or ws <= BARE_WORDS)
 AMOUNT_HDR = re.compile(r'amt|amount|billed|allowed|alwd|aprv|paid|pay|charge|price|fee|total|balance|bal|units?\b|qty|'
                         r'days|count|rvu|rate|adj|copay|coins|deduct', re.I)
 MONEY = re.compile(r'^-?\(?\$?[0-9,]*\.[0-9]{1,2}\)?$')
@@ -168,7 +193,7 @@ def leak_check(name, data, deid_csv, record=None, seed=None):
     cols_hit = set()
     for o in orows:
         for j, cell in enumerate(o):
-            c = cell.strip().lower()
+            c = TOKENS.sub(' ', cell).strip().lower()
             if c and (c in secret or any(t in secret_tokens for t in TOKEN.findall(c))):
                 hits += 1
                 cols_hit.add(oh[j] if j < len(oh) else '?')
@@ -241,9 +266,53 @@ def leak_check(name, data, deid_csv, record=None, seed=None):
     if words:
         for o in orows:
             for cell in o:
-                if any(w in words for w in re.findall(r'[a-z]{3,}', cell.lower())):
+                if any(w in words for w in re.findall(r'[a-z]{3,}', TOKENS.sub(' ', cell).lower())):
                     n += 1
     check('names: no word from a removed name column appears (%s words checked)' % format(len(words), ','), n)
+
+    # 8b. no full name from a raw column of names, on any row, appears anywhere in the copy: two words of one row's
+    # names (First Name and Last Name together) anywhere in one cell. Nothing is subtracted for words that also sit
+    # in kept columns.
+    joins = {'of', 'and', 'the', 'de', 'del', 'la', 'las', 'los', 'le', 'van', 'der', 'von', 'du', 'da', 'di', 'dos', 'das', 'y', 'et'}
+
+    def name_tokens(text):
+        return set(re.findall(r'[^\W\d_]{2,}', unicodedata.normalize('NFC', TOKENS.sub(' ', text)).lower()))
+
+    def name_parts(text):
+        # a joining word counts at the end of its comma part, or when its part holds nothing else (Das, Van Le), not
+        # when it leads into another word (De La Zorvia)
+        out = set()
+        for part in text.split(','):
+            ws = re.findall(r'[^\W\d_]{2,}', unicodedata.normalize('NFC', part).lower())
+            out |= {w for k, w in enumerate(ws) if w not in joins or k == len(ws) - 1 or all(x in joins for x in ws)}
+        return out
+    person_cols = [i for i, h in enumerate(rh) if name_column(h) and h not in kept_same]
+    people = set()                                      # (words, whether two joining words together count)
+    for r in every:
+        ws = frozenset(w for i in person_cols for w in name_parts(r[i][0]))
+        if len(ws) >= 2:
+            people.add((ws, True))
+        else:                                           # too few counted words (Van Zorvia): all its words, but two
+            ws = frozenset(w for i in person_cols for w in name_tokens(r[i][0]))     # joining words never pair
+            if len(ws) >= 2:
+                people.add((ws, False))
+    people = list(people)
+    owner = {}
+    for k, (ws, _) in enumerate(people):
+        for w in ws:
+            owner.setdefault(w, set()).add(k)
+    n = 0
+    for o in orows:
+        for cell in o:
+            seen = {}
+            for w in name_tokens(cell):
+                for k in owner.get(w, ()):
+                    seen.setdefault(k, set()).add(w)
+            # two counted words of one row's names in one cell, not two joining words alone under the fallback
+            if any(len(ws) >= 2 and (people[k][1] or ws - joins) for k, ws in seen.items()):
+                n += 1
+    check('names: no full name from a raw column of names appears anywhere in the copy (%s names checked)'
+          % format(len(people), ','), n)
 
     # 9. a kept payer cell that says self pay holds nothing more, such as a guarantor's name
     n, cols = 0, set()

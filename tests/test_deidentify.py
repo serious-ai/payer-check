@@ -305,8 +305,8 @@ def test_names_with_accents_and_initials_go_and_payer_names_stay():
     assert not ACCENT_WORDS.search(text) and not ACCENT_WORDS.search(rec)
     assert col('Notes') == {'f/u for [name] [name], new patient, office visit, spoke with [name] and [name]'}
     assert col('Payer Desc') == {'Sample Health Gold'} and col('Plan') == {'Sample Plan Part B'}
-    checked = '- %s: kept. Set by hand. It would drop by default, so it was checked for names. This row\'s patient ' \
-              'name became [name], in any alphabet. '
+    checked = '- %s: kept. Set by hand. It would drop by default, so it was checked for names. Every name word ' \
+              'found in the file\'s name columns became [name], in any alphabet. '
     assert checked % 'Payer Desc' + 'It names a payer or code, so its other capitalized words stay.' in rec
     assert checked % 'Notes' + 'So did any capitalized full name and any other word with a capital in it, except the ' \
         'first word of a sentence when only its first letter is a capital. Numbers of 4 or 5 digits became [number]. ' \
@@ -337,7 +337,7 @@ def test_kept_text_without_a_name_column_says_so_and_catches_more_name_shapes():
            'was found to check it against. Any capitalized full name in it became [name], and so did any other word ' \
            'with a capital in it, except the first word of a sentence when only its first letter is a capital. ' \
            'Numbers of 4 or 5 digits became [number]. Other names can remain.' in rec
-    assert 'patient name became' not in rec
+    assert 'name word found in the file' not in rec
 
     sexed = 'Enc#,Patient Sex,Last Activity,Payer Name,Notes,Sv It Desc\n' + ''.join(
         '%d,F,called,SAMPLE PLAN A,zorvia called back,Office Visit Established\n' % (9300 + n) for n in range(3))
@@ -345,7 +345,7 @@ def test_kept_text_without_a_name_column_says_so_and_catches_more_name_shapes():
     assert 'zorvia called back' in pick(g, '-deidentified.csv'), 'no name column, so the lowercase name is not caught'
     assert 'Office Visit Established' in pick(g, '-deidentified.csv')
     grec = pick(g, '-deid-record.txt')
-    assert 'No patient name column was found to check it against.' in grec and 'patient name became' not in grec
+    assert 'No patient name column was found to check it against.' in grec and 'name word found in the file' not in grec
     assert '- Sv It Desc: kept. Set by hand. It would drop by default. No name check ran:' in grec
     assert '- Service: kept. Set by hand.' in rec, 'the content rule dropped it, so capitalized names are still checked'
 
@@ -463,7 +463,7 @@ def test_19_names_past_latin_and_names_in_capitals_go():
     assert got == {'f/u [name] [name]', '[name] [name] called', '[name] [name] [name] [name]', 'called [name] back',
                    'ambrel tavisholt called'}, got
     rec = pick(f, '-deid-record.txt')
-    assert 'This row\'s patient name became [name], in any alphabet.' in rec
+    assert 'Every name word found in the file\'s name columns became [name], in any alphabet.' in rec
 
 
 def test_20_the_content_rule_needs_no_20_rows():
@@ -549,7 +549,7 @@ def test_25_a_person_column_without_names_is_not_a_name_column():
         f = di.run('flag.csv', ('\n'.join(lines) + '\n').encode(), {'Notes': 'keep'}, 3)
         rec = pick(f, '-deid-record.txt')
         assert 'No patient name column was found to check it against.' in rec, head
-        assert 'patient name became' not in rec, head
+        assert 'name word found in the file' not in rec, head
 
 
 @pytest.mark.parametrize('second', ['Guarantor 2', 'Insured 2', 'Emergency Contact 1', 'Patient Nm', 'Patient Full'])
@@ -567,7 +567,7 @@ def test_25_26_person_details_still_do_not_feed_the_name_check(header):
     f = di.run('detail.csv', ('\n'.join(lines) + '\n').encode(), {'Notes': 'keep'}, 3)
     out = table(pick(f, '-deidentified.csv'))
     assert {r[out[0].index('Notes')] for r in out[1:]} == {'female zorvia paid'}
-    assert 'patient name became' not in pick(f, '-deid-record.txt')
+    assert 'name word found in the file' not in pick(f, '-deid-record.txt')
 
 
 # ---------- 2 and 3. the page ----------
@@ -685,6 +685,12 @@ NEW_CASES = {'selfpay': (selfpay_file, {}), 'typed3': (lambda: typed_file(3), {}
              'sheet': (lambda: ('Zorvia statement.xlsx', _xlsx_with_sheet('QUELLWRIGHT Z')), {'Notes': 'keep'}),
              'flags': (lambda: mostly_flags_file(), {'Notes': 'keep'}), 'funded': (lambda: funded_file()[:2], {}),
              'printed': (lambda: printed_file(), {'Claim Status': 'keep'}), 'grouped': (lambda: grouped_file(), {}),
+             'across': (lambda: across_file(), {'Notes': 'keep'}), 'across-default': (lambda: across_file(), {}),
+             'traps': (lambda: traps_file(), {'Remark': 'keep'}),
+             'split': (lambda: split_file(), {}), 'rr1': (lambda: rr1_file(), {'Remark': 'keep'}),
+             'joins': (lambda: joins_file(), {}),
+             'joining-cells': (lambda: joining_cells_file(), {}),
+             'fallback': (lambda: fallback_file(), {}),
              'filename': (lambda: ('QUELLWRIGHT ZORVIA cpt payment report.csv', SAMPLE_CSV.read_bytes()), {'Remark': 'keep'})}
 
 
@@ -781,7 +787,7 @@ def test_r1_a_name_column_that_is_mostly_flags_still_feeds_the_check(header):
     f = di.run(name, data, {'Notes': 'keep'}, 3)
     out = table(pick(f, '-deidentified.csv'))
     assert {r[out[0].index('Notes')] for r in out[1:]} == {'[name] [name] paid', 'paid'}
-    assert 'This row\'s patient name became [name]' in pick(f, '-deid-record.txt')
+    assert 'Every name word found in the file\'s name columns became [name]' in pick(f, '-deid-record.txt')
 
 
 def test_r1_a_name_header_with_a_free_text_word_still_feeds_the_check():
@@ -903,7 +909,7 @@ def test_r2_a_patient_named_like_a_flag_word_is_still_hidden(head, cell):
     got = {r[out[0].index('Notes')] for r in out[1:]}
     word = cell.strip('"').split(',')[0].lower()
     assert len(got) == 1 and word not in got.pop().split()
-    assert 'This row\'s patient name became [name]' in pick(f, '-deid-record.txt')
+    assert 'Every name word found in the file\'s name columns became [name]' in pick(f, '-deid-record.txt')
 
 
 def test_r2_self_administered_plans_stay():
@@ -918,3 +924,263 @@ def test_r2_a_footer_filling_half_of_a_narrow_file_is_left_out():
     lines.append(',Prepared for TAVISHOLT AMBREL,300.00,')
     text = pick(di.run('narrow.csv', ('\n'.join(lines) + '\n').encode(), None, 3), '-deidentified.csv')
     assert len(table(text)) == 1 + 12 and 'TAVISHOLT' not in text
+
+
+# ---------- names across the file, labeled names and the planted-trap set. Every name and row is made up. ----------
+def pick(files, suffix):
+    return next(v for k, v in files.items() if k.endswith(suffix))
+
+
+def across_file():
+    """Made-up rows: a note on one row names the patient from another row, a payer cell and a provider cell carry
+    another row's full name, and labeled names sit in kept text. Sample data."""
+    lines = ['Enc#,Patient Name,Payer Name,Enc Referring,DOS,Pay Amt,Notes']
+    people = ['"Quellwright, Zorvia"', '"Tavisholt, Ambrel"', '"Brennavar, Quenna M."', '"Oskendale, Tobrin"']
+    payers = ['SAMPLE PLAN A', 'QUELLWRIGHT ZORVIA', 'SAMPLE PLAN B', 'SAMPLE PLAN A']
+    refs = ['SAMPLE PROVIDER ONE MD', 'SAMPLE PROVIDER TWO PA', 'Dr. Ambrel Tavisholt', 'SAMPLE PROVIDER ONE MD']
+    notes = ['called back', 'zorvia called about tobrin', 'Signature: Quenna M. Brennavar', 'Patient: TOBRIN OSKENDALE paid']
+    for n in range(8):
+        k = n % 4
+        lines.append('%d,%s,%s,%s,01/%02d/2026,10.00,%s' % (9900 + n, people[k], payers[k], refs[k], n + 1, notes[k]))
+    return 'across.csv', ('\n'.join(lines) + '\n').encode()
+
+
+NAMES_ACROSS = re.compile('Zorvia|Quellwright|Ambrel|Tavisholt|Quenna|Brennavar|Tobrin|Oskendale', re.I)
+
+
+def test_names_from_any_row_go_from_kept_text_and_kept_payer_and_provider_cells():
+    name, data = across_file()
+    f = di.run(name, data, {'Notes': 'keep'}, 3)
+    text = pick(f, '-deidentified.csv')
+    assert not NAMES_ACROSS.search(text), text
+    out = table(text)
+    assert {r[out[0].index('Payer Name')] for r in out[1:]} == {'SAMPLE PLAN A', 'SAMPLE PLAN B', '[name] [name]'}
+    assert {r[out[0].index('Enc Referring')] for r in out[1:]} == {'SAMPLE PROVIDER ONE MD', 'SAMPLE PROVIDER TWO PA',
+                                                                  'Dr. [name] [name]'}
+    rec = pick(f, '-deid-record.txt')
+    assert 'Every name word found in the file\'s name columns became [name], in any alphabet.' in rec
+
+
+def test_a_single_name_word_in_a_payer_cell_stays():
+    lines = ['Enc#,Patient Name,Payer Name'] + ['%d,"Cross, Zorvia",SAMPLE BLUE CROSS PLAN' % (9950 + n) for n in range(3)]
+    out = table(pick(di.run('cross.csv', ('\n'.join(lines) + '\n').encode(), None, 3), '-deidentified.csv'))
+    assert {r[1] for r in out[1:]} == {'SAMPLE BLUE CROSS PLAN'}, 'a payer word that is also a surname stays'
+
+
+@pytest.mark.parametrize('cell,want', [
+    ('Signature: Zorvia M. Quellwright', 'Signature: [name]'), ('Signed: ZORVIA QUELLWRIGHT on file', 'Signed: [name] on file'),
+    ('pt: Zorvia Quellwright', 'pt: [name]'), ('Name: Quellwright, Zorvia', 'Name: [name]'),
+    ('Guarantor: Ambrel Tavisholt paid', 'Guarantor: [name] paid'), ('Parent: Quenna Brennavar', 'Parent: [name]'),
+    ('Mother: Ilsevy Pirrowyn', 'Mother: [name]'), ('Father: Тобрин Оскендейл', 'Father: [name]'),
+    ('Patient: paid in full', 'Patient: paid in full')])
+def test_a_labeled_name_goes_from_any_kept_column(cell, want):
+    lines = ['Enc#,Payer Name,Pay Amt', '9990,"%s",10.00' % cell] + ['%d,SAMPLE PLAN A,10.00' % (9991 + n) for n in range(9)]
+    out = table(pick(di.run('label.csv', ('\n'.join(lines) + '\n').encode('utf-8'), None, 3), '-deidentified.csv'))
+    assert want in {r[1] for r in out[1:]}
+
+
+TRAPS = {'01/02/1980': '[date]', '1980-01-02': '[date]', 'Jan 2 1980': '[date]', '555-555-5555': '[phone]',
+         '5555555555': '[number]', '(555) 555-5555': '[phone]', '123-45-6789': '[number]', '123456789': '[number]',
+         'jane.doe@example.com': '[email]', '1234 Elm Street': '[address]', '77 N Oak Ave Apt 4': '[address]',
+         'PO Box 4471': '[address]', '12 Sample Blvd.': '[address]'}
+
+
+@pytest.mark.parametrize('trap', list(TRAPS))
+def test_planted_traps_inside_kept_text(trap):
+    for keep in ({'Remark': 'keep'}, {}):
+        lines = ['Enc#,Payer Name,Remark,Pay Amt', '9800,"SAMPLE PLAN A see %s","x %s y",10.00' % (trap, trap)] + [
+            '%d,SAMPLE PLAN A,y,10.00' % (9801 + n) for n in range(9)]
+        out = table(pick(di.run('trap.csv', ('\n'.join(lines) + '\n').encode(), keep, 3), '-deidentified.csv'))
+        row = next(r for r in out[1:] if 'see' in r[1])
+        assert row[1] == 'SAMPLE PLAN A see ' + TRAPS[trap], (trap, row)
+        if keep:
+            assert row[2] == 'x %s y' % TRAPS[trap], (trap, row)
+
+
+def test_planted_trap_columns_drop_and_ages_over_89_read_90_plus():
+    lines = ['Enc#,DOB,Patient Phone,SSN,Email,Address,Age,Pay Amt'] + [
+        '%d,%s,(555) 555-5555,123-45-6789,jane.doe@example.com,1234 Elm Street,%s,10.00' % (9700 + n, d, a)
+        for n, (d, a) in enumerate([('01/02/1930', '92'), ('1980-01-02', '45'), ('Jan 2 1980', '89'), ('01/02/1980', '90')])]
+    out = table(pick(di.run('cols.csv', ('\n'.join(lines) + '\n').encode(), None, 3), '-deidentified.csv'))
+    assert out[0] == ['Enc#', 'Age', 'Pay Amt']
+    assert sorted(r[1] for r in out[1:]) == ['45', '89', '90+', '90+']
+
+
+def traps_file():
+    """Every planted trap and labeled name in a payer column and a remark column, one per row. Sample data."""
+    cells = list(TRAPS) + ['Signature: Zorvia M. Quellwright', 'Father: Тобрин Оскендейл', 'Patient: paid in full']
+    lines = ['Enc#,Payer Name,Remark,Pay Amt'] + ['%d,"SAMPLE PLAN A see %s","x %s y",10.00' % (9600 + n, c, c)
+                                                  for n, c in enumerate(cells)]
+    lines += ['%d,SAMPLE PLAN A,y,10.00' % (9650 + n) for n in range(30)]
+    return 'traps.csv', ('\n'.join(lines) + '\n').encode('utf-8')
+
+
+# ---------- round 1 review of the follow-up. Every name and row is made up. ----------
+def split_file():
+    lines = ['Enc#,First Name,Last Name,Payer Name,Enc Referring,DOS,Pay Amt']
+    people = [('Zorvia', 'Quellwright'), ('Ambrel', 'Tavisholt'), ('Quenna', 'Brennavar')]
+    for n in range(9):
+        first, last = people[n % 3]
+        payer = 'QUELLWRIGHT ZORVIA' if n % 3 == 1 else 'SAMPLE PLAN A'
+        ref = 'Dr. Ambrel Tavisholt' if n % 3 == 2 else 'Dr. Zorvia Marie Quellwright' if n % 3 == 1 else 'SAMPLE PROVIDER ONE MD'
+        lines.append('%d,%s,%s,%s,%s,01/%02d/2026,10.00' % (9500 + n, first, last, payer, ref, n + 1))
+    return 'split.csv', ('\n'.join(lines) + '\n').encode()
+
+
+def test_rr1_split_name_columns_hide_full_names_in_kept_cells():
+    name, data = split_file()
+    text = pick(di.run(name, data, None, 3), '-deidentified.csv')
+    assert not re.search('Quellwright|Tavisholt|Zorvia|Ambrel', text, re.I), text
+
+
+@pytest.mark.parametrize('head,val,payer,want', [
+    ('Employer Name', 'State of Texas', 'Sample Health of Texas', 'Sample Health of Texas'),
+    ('Patient Name', '"De La Zorvia, Quenna"', 'Clinica De La Sample', 'Clinica De La Sample'),
+    ('Patient Name', '"De La Zorvia, Quenna"', 'QUENNA DE LA ZORVIA', '[name] DE LA [name]')])
+def test_rr1_joining_words_and_employers_make_no_name_pair(head, val, payer, want):
+    lines = ['Enc#,%s,Payer Name,Pay Amt' % head] + ['%d,%s,%s,10.00' % (9400 + n, val, payer) for n in range(3)]
+    out = table(pick(di.run('org.csv', ('\n'.join(lines) + '\n').encode(), None, 3), '-deidentified.csv'))
+    assert {r[1] for r in out[1:]} == {want}
+
+
+@pytest.mark.parametrize('head,cell', [('Procedure', '76497 UNLISTED CT PROCEDURE'), ('Procedure', '38792 SENTINEL LN INJECTION'),
+                                       ('Rendering Provider', '1042 SAMPLE PROVIDER DR'), ('Location', '100 Sample St Office')])
+def test_rr1_codes_providers_and_locations_keep_street_words(head, cell):
+    lines = ['Enc#,%s,Pay Amt' % head] + ['%d,%s,10.00' % (9300 + n, cell) for n in range(3)]
+    out = table(pick(di.run('st.csv', ('\n'.join(lines) + '\n').encode(), None, 3), '-deidentified.csv'))
+    assert {r[1] for r in out[1:]} == {cell}
+
+
+@pytest.mark.parametrize('cell', ['Signature: Z.Quellwright', 'Signature: Zorvia M.Quellwright', 'Patient: Zorvia de la Quellwright',
+                                  'Name: Quellwright , Zorvia', 'Patient: Zorvia Ilsevy Quenna Marie Ambrel Quellwright',
+                                  'Patient: Zorvia Quellwright'])
+def test_rr1_a_labeled_name_goes_whole(cell):
+    lines = ['Enc#,Payer Name,Pay Amt', '9990,"%s",10.00' % cell] + ['%d,SAMPLE PLAN A,10.00' % (9991 + n) for n in range(9)]
+    out = table(pick(di.run('label2.csv', ('\n'.join(lines) + '\n').encode('utf-8'), None, 3), '-deidentified.csv'))
+    got = {r[1] for r in out[1:]} - {'SAMPLE PLAN A'}
+    assert len(got) == 1 and not re.search('Quellwright|Zorvia', got.pop())
+
+
+@pytest.mark.parametrize('addr,want', [('1234-B Elm St', '[address]'), ('1234 1/2 Elm St', '[address]'),
+                                       ('Post Office Box 4471', '[address]'), ('12 Oak Loop', '[address]'), ('88 Sample Plaza', '[address]')])
+def test_rr1_more_street_shapes_in_text_kept_by_hand(addr, want):
+    lines = ['Enc#,Remark', '9200,"x %s y"' % addr]
+    out = table(pick(di.run('more.csv', ('\n'.join(lines) + '\n').encode(), {'Remark': 'keep'}, 3), '-deidentified.csv'))
+    assert out[1][1] == 'x %s y' % want
+
+
+def rr1_file():
+    """Round 1 shapes in one file: labeled names with initials, joining words and no-break spaces, street shapes, codes
+    and provider cells with street words, and a joining-word name. Sample data."""
+    cells = ['Signature: Z.Quellwright', 'Patient: Zorvia de la Quellwright', 'Name: Quellwright , Zorvia',
+             'Patient:\u00a0Zorvia Quellwright', '1234-B Elm St', '1234 1/2 Elm St', 'Post Office Box 4471', '12 Oak Loop',
+             '76497 UNLISTED CT PROCEDURE', '1042 SAMPLE PROVIDER DR', 'QUENNA DE LA ZORVIA', 'Clinica De La Sample']
+    lines = ['Enc#,Patient Name,Employer Name,Payer Name,Procedure,Remark,Pay Amt']
+    for n, c in enumerate(cells):
+        lines.append('%d,"De La Zorvia, Quenna",State of Texas,"%s","%s","%s",10.00' % (9100 + n, c, c, c))
+    lines += ['%d,"Pirrowyn, Ilsevy",State of Texas,Sample Health of Texas,99213,y,10.00' % (9150 + n) for n in range(30)]
+    return 'rr1.csv', ('\n'.join(lines) + '\n').encode('utf-8')
+
+
+# ---------- round 2 review of the follow-up. Every name and row is made up. ----------
+@pytest.mark.parametrize('head,val,cell', [('Patient Name', '"Das, Zorvia"', 'ZORVIA DAS'), ('Patient Name', '"Le, Van"', 'VAN LE'),
+                                           ('Patient Name', '"Le, Zorvia"', 'LE ZORVIA'), ('Patient Name', '"De, Zorvia"', 'Dr. Zorvia De'),
+                                           ('First Name,Last Name', 'Zorvia,Das', 'DAS ZORVIA'),
+                                           ('Given Name,Surname', 'Zorvia,Quellwright', 'QUELLWRIGHT ZORVIA')])
+def test_rr2_names_with_joining_words_and_surname_columns_are_hidden(head, val, cell):
+    lines = ['Enc#,%s,Enc Referring,Pay Amt' % head]
+    lines += ['%d,%s,%s,10.00' % (9000 + n, val if n == 0 else '"Pirrowyn, Ilsevy"' if ',' not in head else 'Ilsevy,Pirrowyn',
+                                  'SAMPLE PROVIDER ONE MD' if n == 0 else cell) for n in range(3)]
+    out = table(pick(di.run('join.csv', ('\n'.join(lines) + '\n').encode(), None, 3), '-deidentified.csv'))
+    assert cell not in {r[1] for r in out[1:]}, out
+
+
+def joins_file():
+    """Names that are or hold joining words, a Given Name and Surname pair, and cells that must stay. Sample data."""
+    rows = [('"Das, Zorvia"', 'Zorvia', 'Das', 'ZORVIA DAS'), ('"Le, Van"', 'Van', 'Le', 'VAN LE'),
+            ('"De La Zorvia, Quenna"', 'Quenna', 'De La Zorvia', 'Clinica De La Sample'),
+            ('"Cross, Ambrel"', 'Ambrel', 'Cross', 'SAMPLE BLUE CROSS PLAN'), ('"Le, Zorvia"', 'Zorvia', 'Le', 'Dr. Zorvia Le')]
+    lines = ['Enc#,Patient Name,Given Name,Surname,Payer Name,Enc Referring,Pay Amt']
+    for n in range(10):
+        a, b, c, d = rows[n % 5]
+        e, f, g, h = rows[(n + 1) % 5]
+        lines.append('%d,%s,%s,%s,%s,%s,10.00' % (9050 + n, a, b, c, h, h))
+    return 'joins.csv', ('\n'.join(lines) + '\n').encode()
+
+
+# ---------- joining words count only at the end of a name part. Every name and row is made up. ----------
+REPLACED = [('"Das, Zorvia"', 'ZORVIA DAS', '[name] [name]'), ('"Le, Van"', 'VAN LE', '[name] [name]'),
+            ('"Le, Zorvia"', 'LE ZORVIA', '[name] [name]'), ('"De, Zorvia"', 'Dr. Zorvia De', 'Dr. [name] [name]'),
+            ('"De La Zorvia, Quenna"', 'QUENNA DE LA ZORVIA', '[name] DE LA [name]')]
+KEPT = [('"De La Zorvia, Quenna"', 'Hospital Santa Quenna de la Sample'), ('"De La Zorvia, Quenna"', 'Santa Zorvia Clinica Popular de Salud'),
+        ('Zorvia and Ambrel Tavisholt', 'TAVISHOLT AND SAMPLE ORTHOPEDICS'), ('"De La Zorvia, Quenna"', 'Clinica De La Sample'),
+        ('"Van Quellwright, Zorvia"', 'Sample Van Lines Clinic'), ('"Das, Zorvia"', 'Clinica Zorvia de Salud'),
+        ('"De La Zorvia, Quenna"', 'Sample Health of Texas'), ('"Cross, Zorvia"', 'SAMPLE BLUE CROSS PLAN')]
+
+
+def joining_file(patient, cell):
+    lines = ['Enc#,Patient Name,Enc Referring,DOS,Pay Amt'] + [
+        '%d,%s,"%s",01/%02d/2026,10.00' % (8900 + n, patient, cell, n + 1) for n in range(4)]
+    return ('\n'.join(lines) + '\n').encode()
+
+
+@pytest.mark.parametrize('patient,cell,want', REPLACED)
+def test_joining_word_names_are_replaced(patient, cell, want):
+    out = table(pick(di.run('j.csv', joining_file(patient, cell), None, 3), '-deidentified.csv'))
+    assert {r[1] for r in out[1:]} == {want}
+
+
+@pytest.mark.parametrize('patient,cell', KEPT)
+def test_joining_words_leading_into_a_word_make_no_pair(patient, cell):
+    out = table(pick(di.run('j.csv', joining_file(patient, cell), None, 3), '-deidentified.csv'))
+    assert {r[1] for r in out[1:]} == {cell}
+
+
+def test_a_full_name_split_across_parts_with_joining_words():
+    lines = ['Enc#,First Name,Last Name,Enc Referring,Pay Amt'] + ['%d,Zorvia,Das,DAS ZORVIA,10.00' % (8950 + n) for n in range(3)]
+    out = table(pick(di.run('j2.csv', ('\n'.join(lines) + '\n').encode(), None, 3), '-deidentified.csv'))
+    assert {r[1] for r in out[1:]} == {'[name] [name]'}
+
+
+def joining_cells_file():
+    """Every replaced and kept joining-word cell, each under its own patient, and a cell that only the watcher stops."""
+    rows = [(p, c) for p, c, _ in REPLACED] + KEPT + [('"Das, Zorvia"', 'Sample Das Clinic of Zorvia')]
+    lines = ['Enc#,Patient Name,Enc Referring,Payer Name,Pay Amt'] + [
+        '%d,%s,"%s","%s",10.00' % (8800 + n, p, c, c) for n, (p, c) in enumerate(rows)]
+    return 'joining.csv', ('\n'.join(lines) + '\n').encode()
+
+
+# ---------- the fallback: a row whose names give fewer than two counted words pairs all its words, except two
+# joining words together. Every name and row is made up. ----------
+FALLBACK = [('Van Zorvia', 'VAN ZORVIA', '[name] [name]'), ('Van Zorvia', 'Dr. Van Zorvia', 'Dr. [name] [name]'),
+            ('Van Zorvia', 'ZORVIA, VAN', '[name], [name]'), ('Das Zorvia', 'DAS ZORVIA', '[name] [name]'),
+            ('Das Zorvia', 'ZORVIA DAS', '[name] [name]'), ('Le Zorvia', 'LE ZORVIA', '[name] [name]'),
+            ('Del Zorvia', 'DEL ZORVIA', '[name] [name]'), ('Von Zorvia', 'VON ZORVIA', '[name] [name]'),
+            ('Le Van Zorvia', 'LE VAN ZORVIA', '[name] [name] [name]')]
+
+
+@pytest.mark.parametrize('patient,cell,want', FALLBACK)
+def test_a_name_with_too_few_counted_words_pairs_all_its_words(patient, cell, want):
+    out = table(pick(di.run('f.csv', joining_file(patient, cell), None, 3), '-deidentified.csv'))
+    assert {r[1] for r in out[1:]} == {want}
+
+
+def test_the_fallback_cost_a_joining_word_beside_the_name_goes_too():
+    """Accepted cost: for a patient named Van Zorvia, Zorvia Van Lines loses Van as well."""
+    out = table(pick(di.run('f.csv', joining_file('Van Zorvia', 'Zorvia Van Lines'), None, 3), '-deidentified.csv'))
+    assert {r[1] for r in out[1:]} == {'[name] [name] Lines'}
+
+
+@pytest.mark.parametrize('patient,cell', KEPT + [('Das Zorvia', 'Sample Das Clinic of Zorvia')])
+def test_earlier_kept_cells_and_the_far_apart_case_stay_with_the_fallback(patient, cell):
+    out = table(pick(di.run('f.csv', joining_file(patient, cell), None, 3), '-deidentified.csv'))
+    assert {r[1] for r in out[1:]} == {cell}
+
+
+def fallback_file():
+    """Every fallback cell, its cost case and the kept and replaced cells from before, each under its own patient."""
+    rows = [(p, c) for p, c, _ in FALLBACK + REPLACED] + KEPT + [('Van Zorvia', 'Zorvia Van Lines'),
+                                                                ('Das Zorvia', 'Sample Das Clinic of Zorvia')]
+    lines = ['Enc#,Patient Name,Enc Referring,Payer Name,Pay Amt'] + [
+        '%d,%s,"%s","%s",10.00' % (8700 + n, p, c, c) for n, (p, c) in enumerate(rows)]
+    return 'fallback.csv', ('\n'.join(lines) + '\n').encode()
