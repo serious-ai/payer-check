@@ -81,7 +81,7 @@ jobs:
           if [ "$code" -eq 0 ]; then
             state=success; desc=$(printf '%s\n' "$out" | tail -n 1 | cut -c1-140)
           elif [ -n "$out" ] && ! printf '%s\n' "$out" | grep -qvE ': (missing|no review)\. |, but .* changed since\. Re-run the reviewer\.$'; then
-            state=pending; desc="Waiting for a Fable review of ${PR_HEAD_SHA:0:7}"
+            state=pending; desc="Waiting for an independent review of ${PR_HEAD_SHA:0:7}"
           else
             state=failure; desc=$(printf '%s\n' "$out" | head -n 1 | cut -c1-120)
             [ -n "$desc" ] || desc="check_reviews.py failed with no output, see the run log"
