@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Every piece of finished work needs a Fable review that says it's ready.
+"""Every piece of finished work needs an independent review (Opus 5.5) that says it's ready.
 
 The project's reviewer subagent in .claude/agents/ writes the review. This check holds it,
 in two shapes, each on only when its folder exists:
@@ -114,7 +114,7 @@ if (root / "reviews").is_dir():
                 if stale:
                     problems.append(f"reviews/{branch}.md: reviewed {reviewed[:7]}, but {', '.join(stale[:5])} changed since. Re-run the reviewer.")
                 else:
-                    read.append(f"Fable review ready for {head[:7]}")
+                    read.append(f"independent review ready for {head[:7]}")
     else:
         read.append("no branch review read (only pull requests need one)")
 
