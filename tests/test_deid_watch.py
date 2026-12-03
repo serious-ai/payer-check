@@ -458,3 +458,32 @@ def test_joining_words_and_single_words_pass_the_whole_copy_check(head, val, pay
     deid = next(v for k, v in di.run('x.csv', data, None, 7).items() if k.endswith('-deidentified.csv'))
     ok, lines = dw.leak_check('x.csv', data, deid)
     assert ok and payer in deid, failed(lines)
+
+
+# ---------- joining words count only at the end of a name part ----------
+def _watch(patient, cell, monkeypatch, rule_off):
+    sys.path.insert(0, str(ROOT / 'tests'))
+    import test_deidentify as T
+    data = T.joining_file(patient, cell)
+    if rule_off:
+        monkeypatch.setattr(di, 'full_names', lambda text, pairs, counts: text)
+    deid = next(v for k, v in di.run('j.csv', data, None, 7).items() if k.endswith('-deidentified.csv'))
+    return dw.leak_check('j.csv', data, deid)
+
+
+@pytest.mark.parametrize('patient,cell', [
+    ('"Das, Zorvia"', 'ZORVIA DAS'), ('"Le, Van"', 'VAN LE'), ('"Le, Zorvia"', 'LE ZORVIA'), ('"De, Zorvia"', 'Dr. Zorvia De'),
+    ('"De La Zorvia, Quenna"', 'QUENNA DE LA ZORVIA'), ('"Das, Zorvia"', 'Sample Das Clinic of Zorvia')])
+def test_joining_word_names_block_with_the_name_rule_off(patient, cell, monkeypatch):
+    ok, lines = _watch(patient, cell, monkeypatch, True)
+    assert not ok and any('full name' in l for l in failed(lines)), failed(lines)
+
+
+@pytest.mark.parametrize('patient,cell', [
+    ('"De La Zorvia, Quenna"', 'Hospital Santa Quenna de la Sample'), ('"De La Zorvia, Quenna"', 'Santa Zorvia Clinica Popular de Salud'),
+    ('Zorvia and Ambrel Tavisholt', 'TAVISHOLT AND SAMPLE ORTHOPEDICS'), ('"De La Zorvia, Quenna"', 'Clinica De La Sample'),
+    ('"Van Quellwright, Zorvia"', 'Sample Van Lines Clinic'), ('"Das, Zorvia"', 'Clinica Zorvia de Salud'),
+    ('"De La Zorvia, Quenna"', 'Sample Health of Texas'), ('"Cross, Zorvia"', 'SAMPLE BLUE CROSS PLAN')])
+def test_joining_words_leading_into_a_word_pass_the_watcher(patient, cell, monkeypatch):
+    ok, lines = _watch(patient, cell, monkeypatch, False)
+    assert ok, failed(lines)

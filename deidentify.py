@@ -512,23 +512,36 @@ def capitals(text, hide):
     return ''.join(out) + text[at:]
 
 
+def counted_words(text):
+    """The words of one name cell that make pairs. Split at commas into parts. A joining word like de or van counts
+    only when it ends its part or its part holds nothing else (Das, Le, Van Le), not when it leads into another word
+    (De La Zorvia, Zorvia and Ambrel). So Le Van Zorvia written with no comma pairs only on Zorvia's other words."""
+    out = []
+    for part in text.split(','):
+        ws = [w for w in words_of(part) if len(w) >= 2]
+        only = all(w in CONNECTORS for w in ws)
+        out += [w for k, w in enumerate(ws) if w not in CONNECTORS or only or k == len(ws) - 1]
+    return out
+
+
 def full_names(text, pairs, counts):
-    """Two words of one row's names from the file's name columns, side by side or with one middle name between (and
-    only spaces, commas, periods, hyphens, apostrophes or initials otherwise), become [name]. Two joining words like
-    de and la make no pair unless the row's names hold nothing else (Le, Van), and a single word stays, so a payer
-    word that is also a surname (Cross) stays."""
-    ms = [m for m in NAME_WORD.finditer(text) if len(key(m.group(0))) >= 2]
+    """Two counted words of one row's names from the file's name columns, side by side or with one middle name
+    between (and only spaces, commas, periods, hyphens, apostrophes or initials otherwise), become [name]. A second
+    look skips joining words, so they may sit between (QUENNA DE LA ZORVIA). A single word stays, so a payer word that
+    is also a surname (Cross) stays."""
+    every = [m for m in NAME_WORD.finditer(text) if len(key(m.group(0))) >= 2]
     hit = set()
-    for k in range(len(ms)):
-        for b in ms[k + 1:k + 3]:                       # side by side, or with one middle name between
-            a = ms[k]
-            if (key(a.group(0)), key(b.group(0))) in pairs and re.fullmatch("[ \t,.'\\-]*", NAME_WORD.sub('', text[a.end():b.start()])):
-                hit |= {a.start(), b.start()}
+    for ms in (every, [m for m in every if key(m.group(0)) not in CONNECTORS]):
+        for k in range(len(ms)):
+            for b in ms[k + 1:k + 3]:                   # side by side, or with one middle name between
+                a = ms[k]
+                if (key(a.group(0)), key(b.group(0))) in pairs and re.fullmatch("[ \t,.'\\-]*", NAME_WORD.sub('', text[a.end():b.start()])):
+                    hit |= {a.start(), b.start()}
     if not hit:
         return text
     counts['names'] = counts.get('names', 0) + len(hit)
     out, at = [], 0
-    for m in ms:
+    for m in every:
         if m.start() in hit:
             out += [text[at:m.start()], '[name]']
             at = m.end()
@@ -673,10 +686,9 @@ def run(filename, data, overrides=None, seed=None):
     name_cols = [c['i'] for c in cols if c['named']]
     names, pairs = set(), set()                         # every name in the file, not only the row's own
     for r in body:
-        ws = [w for i in name_cols for w in words_of(r[i][0]) if len(w) >= 2]
-        names |= set(ws)
-        only = all(w in CONNECTORS for w in ws)          # First Name and Last Name pair up across columns
-        pairs |= {(a, b) for a in ws for b in ws if a != b and (only or a not in CONNECTORS or b not in CONNECTORS)}
+        names |= {w for i in name_cols for w in words_of(r[i][0]) if len(w) >= 2}
+        ws = [w for i in name_cols for w in counted_words(r[i][0])]   # First Name and Last Name pair up across columns
+        pairs |= {(a, b) for a in ws for b in ws if a != b}
     for idx, r in enumerate(body):
         out = []
         for c in cols:
@@ -801,9 +813,10 @@ def record(sheet, h, footers, body, cols, derived, missing_days, inline, unreada
     L += ['', 'The 18 Safe Harbor identifiers',
           '1. Names: ' + note([c['name'] for c in cols if c['action'] == 'drop' and c['reason'] == NAME_FIELD],
                               'no name column found.')
-          + (' A full name from the file\'s name columns (two words of one row\'s names side by side, or with a middle '
-             'name between) became [name] in every kept column. When a name column holds an organization (a plan, a '
-             'fund), its words are hidden there too.' if has_names else '')
+          + (' In every kept column, two words of one row\'s names from the file\'s name columns that sit side by side, '
+             'or with a middle name or joining words like de between, became [name]. A name word on its own, or two far '
+             'apart, stays. When a name column holds an organization (a plan, a fund), its words are hidden there too.'
+             if has_names else '')
           + ' Capitalized words and initials after a person label and a colon (Patient:, Name:, Signature: and the '
             'like), up to six with joining words like de between, became [name] in every kept column. A label followed '
             'by lowercase words, or a seventh word, stays.'

@@ -689,6 +689,7 @@ NEW_CASES = {'selfpay': (selfpay_file, {}), 'typed3': (lambda: typed_file(3), {}
              'traps': (lambda: traps_file(), {'Remark': 'keep'}),
              'split': (lambda: split_file(), {}), 'rr1': (lambda: rr1_file(), {'Remark': 'keep'}),
              'joins': (lambda: joins_file(), {}),
+             'joining-cells': (lambda: joining_cells_file(), {}),
              'filename': (lambda: ('QUELLWRIGHT ZORVIA cpt payment report.csv', SAMPLE_CSV.read_bytes()), {'Remark': 'keep'})}
 
 
@@ -1034,7 +1035,7 @@ def test_rr1_split_name_columns_hide_full_names_in_kept_cells():
 @pytest.mark.parametrize('head,val,payer,want', [
     ('Employer Name', 'State of Texas', 'Sample Health of Texas', 'Sample Health of Texas'),
     ('Patient Name', '"De La Zorvia, Quenna"', 'Clinica De La Sample', 'Clinica De La Sample'),
-    ('Patient Name', '"De La Zorvia, Quenna"', 'QUENNA DE LA ZORVIA', '[name] [name] [name] [name]')])
+    ('Patient Name', '"De La Zorvia, Quenna"', 'QUENNA DE LA ZORVIA', '[name] DE LA [name]')])
 def test_rr1_joining_words_and_employers_make_no_name_pair(head, val, payer, want):
     lines = ['Enc#,%s,Payer Name,Pay Amt' % head] + ['%d,%s,%s,10.00' % (9400 + n, val, payer) for n in range(3)]
     out = table(pick(di.run('org.csv', ('\n'.join(lines) + '\n').encode(), None, 3), '-deidentified.csv'))
@@ -1104,3 +1105,45 @@ def joins_file():
         e, f, g, h = rows[(n + 1) % 5]
         lines.append('%d,%s,%s,%s,%s,%s,10.00' % (9050 + n, a, b, c, h, h))
     return 'joins.csv', ('\n'.join(lines) + '\n').encode()
+
+
+# ---------- joining words count only at the end of a name part. Every name and row is made up. ----------
+REPLACED = [('"Das, Zorvia"', 'ZORVIA DAS', '[name] [name]'), ('"Le, Van"', 'VAN LE', '[name] [name]'),
+            ('"Le, Zorvia"', 'LE ZORVIA', '[name] [name]'), ('"De, Zorvia"', 'Dr. Zorvia De', 'Dr. [name] [name]'),
+            ('"De La Zorvia, Quenna"', 'QUENNA DE LA ZORVIA', '[name] DE LA [name]')]
+KEPT = [('"De La Zorvia, Quenna"', 'Hospital Santa Quenna de la Sample'), ('"De La Zorvia, Quenna"', 'Santa Zorvia Clinica Popular de Salud'),
+        ('Zorvia and Ambrel Tavisholt', 'TAVISHOLT AND SAMPLE ORTHOPEDICS'), ('"De La Zorvia, Quenna"', 'Clinica De La Sample'),
+        ('"Van Quellwright, Zorvia"', 'Sample Van Lines Clinic'), ('"Das, Zorvia"', 'Clinica Zorvia de Salud'),
+        ('"De La Zorvia, Quenna"', 'Sample Health of Texas'), ('"Cross, Zorvia"', 'SAMPLE BLUE CROSS PLAN')]
+
+
+def joining_file(patient, cell):
+    lines = ['Enc#,Patient Name,Enc Referring,DOS,Pay Amt'] + [
+        '%d,%s,"%s",01/%02d/2026,10.00' % (8900 + n, patient, cell, n + 1) for n in range(4)]
+    return ('\n'.join(lines) + '\n').encode()
+
+
+@pytest.mark.parametrize('patient,cell,want', REPLACED)
+def test_joining_word_names_are_replaced(patient, cell, want):
+    out = table(pick(di.run('j.csv', joining_file(patient, cell), None, 3), '-deidentified.csv'))
+    assert {r[1] for r in out[1:]} == {want}
+
+
+@pytest.mark.parametrize('patient,cell', KEPT)
+def test_joining_words_leading_into_a_word_make_no_pair(patient, cell):
+    out = table(pick(di.run('j.csv', joining_file(patient, cell), None, 3), '-deidentified.csv'))
+    assert {r[1] for r in out[1:]} == {cell}
+
+
+def test_a_full_name_split_across_parts_with_joining_words():
+    lines = ['Enc#,First Name,Last Name,Enc Referring,Pay Amt'] + ['%d,Zorvia,Das,DAS ZORVIA,10.00' % (8950 + n) for n in range(3)]
+    out = table(pick(di.run('j2.csv', ('\n'.join(lines) + '\n').encode(), None, 3), '-deidentified.csv'))
+    assert {r[1] for r in out[1:]} == {'[name] [name]'}
+
+
+def joining_cells_file():
+    """Every replaced and kept joining-word cell, each under its own patient, and a cell that only the watcher stops."""
+    rows = [(p, c) for p, c, _ in REPLACED] + KEPT + [('"Das, Zorvia"', 'Sample Das Clinic of Zorvia')]
+    lines = ['Enc#,Patient Name,Enc Referring,Payer Name,Pay Amt'] + [
+        '%d,%s,"%s","%s",10.00' % (8800 + n, p, c, c) for n, (p, c) in enumerate(rows)]
+    return 'joining.csv', ('\n'.join(lines) + '\n').encode()

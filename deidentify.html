@@ -177,7 +177,7 @@ ul.plain li{margin:0 0 10px}
 <li><b>Every date</b> becomes its year. When a report has a service date and a payment date, the days between them are worked out first and added as a column.</li>
 <li><b>Names, addresses, phone numbers and birth dates</b> are dropped, and so is another person named beside a payer word, like Insurance Guarantor or Ins Insured. Ages over 89 show as 90+.</li>
 <li><b>Free text</b> is dropped: notes, comments, memos, messages, summaries, reasons, descriptions, remarks, responses, actions and info, whoever's column they sit in (Provider Comments, Insurance Notes, CPT Description and Payer Response too), a bare Plan column, which can be a care plan, and a payment plan. Insurance Plan, Plan Name and Primary Plan stay, and so does a column of reason or remark codes, like Reason Code. A column whose cells read as typed sentences in lowercase drops too, however short the report.</li>
-<li><b>Amounts, codes, payer and provider names</b> stay. Any date, phone number, email or long number typed inside them is replaced, and in a payer column a street address with a house number and a street word (1234 Elm Street) or a PO box becomes [address]. Up to six capitalized words after a person label, like Patient: or Signature: Jane M. Doe, become [name], and so do two words of a name from the file's name columns, from any row. A name column that holds an organization hides its words in payer cells too, so check the payer column. City, state and ZIP after an address, other address shapes, and an address in a code, provider or place column stay. A payer cell that says self pay and holds more words, like a guarantor's name, becomes Self pay, while Self Funded, Self-Insured and Self Administered plans stay. Any other name typed into a kept column isn't caught, so check a payer, provider or other kept column that might hold a patient's name before sending.</li>
+<li><b>Amounts, codes, payer and provider names</b> stay. Any date, phone number, email or long number typed inside them is replaced, and in a payer column a street address with a house number and a street word (1234 Elm Street) or a PO box becomes [address]. Up to six capitalized words after a person label, like Patient: or Signature: Jane M. Doe, become [name], and so do two words of a name from the file's name columns, from any row. A name column that holds an organization hides its words in payer cells too, so check the payer column. City, state and ZIP after an address, other address shapes, and an address in any kept column other than a payer column stay. On the hands-off scrub, one with a street word spelled out in full (Street, Avenue) in such a column stops the run. A payer cell that says self pay and holds more words, like a guarantor's name, becomes Self pay, while Self Funded, Self-Insured and Self Administered plans stay. Any other name typed into a kept column isn't caught, so check a payer, provider or other kept column that might hold a patient's name before sending.</li>
 <li><b>Columns it doesn't recognize</b> are dropped too, and the record names every dropped column. If you keep one of them by hand, numbers of 4 or 5 digits in it (a ZIP code, a short account number) become [number] unless they're written as an amount, and it's checked for names. When the file has a column of names (the patient's, or a guarantor's or relative's), each word of every name in it, from any row, becomes [name], in any alphabet. A capitalized full name (Jane Doe, J. Doe, Dr. Doe) becomes [name] too, and so does any other word with a capital in it, except the first word of a sentence when only its first letter is a capital. A column named for a payer or a code and its description, like Payer Desc, keeps its capitalized words. The record says which checks ran and counts what was replaced. A name in lowercase, a single name that opens a sentence, or a name in a script without capitals can still get through, so read the column before sending it.</li>
 </ul>
 <p>No AI runs here, only plain rules anyone can read in this page's code. One part stays with you: before sending, make sure nobody at the practice knows of a way the remaining details (a rare procedure, a very small payer) could point to a particular patient.</p>
@@ -584,27 +584,41 @@ ul.plain li{margin:0 0 10px}
       return out;
     });
   }
-  /* Two words of one row's names from the file's name columns, side by side or with one middle name between (and
-     only spaces, commas, periods, hyphens, apostrophes or initials otherwise), become [name]. Two joining words like
-     de and la make no pair unless the row's names hold nothing else (Le, Van), and a single word stays, so a payer
-     word that is also a surname (Cross) stays. */
+  /* Two counted words of one row's names from the file's name columns, side by side or with one middle name
+     between (and only spaces, commas, periods, hyphens, apostrophes or initials otherwise), become [name]. A second
+     look skips joining words, so they may sit between (QUENNA DE LA ZORVIA). A single word stays, so a payer word that
+     is also a surname (Cross) stays. */
+  /* The words of one name cell that make pairs. Split at commas into parts. A joining word like de or van counts
+     only when it ends its part or its part holds nothing else (Das, Le, Van Le), not when it leads into another word
+     (De La Zorvia, Zorvia and Ambrel). So Le Van Zorvia written with no comma pairs only on Zorvia's other words. */
+  function countedWords(text) {
+    var out = [];
+    text.split(',').forEach(function (part) {
+      var ws = wordsOf(part).filter(function (w) { return len(w) >= 2; });
+      var only = ws.every(function (w) { return CONNECTORS[w]; });
+      ws.forEach(function (w, k) { if (!CONNECTORS[w] || only || k === ws.length - 1) out.push(w); });
+    });
+    return out;
+  }
   function fullNames(text, pairs, counts) {
-    var ms = [], m, re = new RegExp(NAME_WORD.source, 'gu');
-    while ((m = re.exec(text)) !== null) if (len(key(m[0])) >= 2) ms.push({ s: m.index, e: m.index + m[0].length, w: m[0] });
+    var every = [], m, re = new RegExp(NAME_WORD.source, 'gu');
+    while ((m = re.exec(text)) !== null) if (len(key(m[0])) >= 2) every.push({ s: m.index, e: m.index + m[0].length, w: m[0] });
     var hit = {}, n = 0;
-    for (var k = 0; k < ms.length; k++) {
-      for (var j = k + 1; j < k + 3 && j < ms.length; j++) {   /* side by side, or with one middle name between */
-        var a = ms[k], b = ms[j];
-        if (pairs[key(a.w) + '\u0000' + key(b.w)] && /^[ \t,.'\-]*$/.test(text.slice(a.e, b.s).replace(NAME_WORD, ''))) {
-          if (!hit[a.s]) { hit[a.s] = 1; n++; }
-          if (!hit[b.s]) { hit[b.s] = 1; n++; }
+    [every, every.filter(function (x) { return !CONNECTORS[key(x.w)]; })].forEach(function (ms) {
+      for (var k = 0; k < ms.length; k++) {
+        for (var j = k + 1; j < k + 3 && j < ms.length; j++) {   /* side by side, or with one middle name between */
+          var a = ms[k], b = ms[j];
+          if (pairs[key(a.w) + '\u0000' + key(b.w)] && /^[ \t,.'\-]*$/.test(text.slice(a.e, b.s).replace(NAME_WORD, ''))) {
+            if (!hit[a.s]) { hit[a.s] = 1; n++; }
+            if (!hit[b.s]) { hit[b.s] = 1; n++; }
+          }
         }
       }
-    }
+    });
     if (!n) return text;
     counts.names = (counts.names || 0) + n;
     var out = '', at = 0;
-    ms.forEach(function (x) { if (hit[x.s]) { out += text.slice(at, x.s) + '[name]'; at = x.e; } });
+    every.forEach(function (x) { if (hit[x.s]) { out += text.slice(at, x.s) + '[name]'; at = x.e; } });
     return out + text.slice(at);
   }
   function scrub(cell, counts, amounts, names, runs, short, streets) {
@@ -717,9 +731,11 @@ ul.plain li{margin:0 0 10px}
       var names = Object.create(null), pairs = Object.create(null), anyPair = false;   /* every name in the file, not only the row's own */
       body.forEach(function (r) {
         var ws = [];   /* First Name and Last Name pair up across columns */
-        nameCols.forEach(function (i) { wordsOf(r[i][0]).forEach(function (w) { if (len(w) >= 2) { ws.push(w); names[w] = 1; } }); });
-        var only = ws.every(function (w) { return CONNECTORS[w]; });
-        ws.forEach(function (a) { ws.forEach(function (b) { if (a !== b && (only || !CONNECTORS[a] || !CONNECTORS[b])) { pairs[a + '\u0000' + b] = 1; anyPair = true; } }); });
+        nameCols.forEach(function (i) {
+          wordsOf(r[i][0]).forEach(function (w) { if (len(w) >= 2) names[w] = 1; });
+          countedWords(r[i][0]).forEach(function (w) { ws.push(w); });
+        });
+        ws.forEach(function (a) { ws.forEach(function (b) { if (a !== b) { pairs[a + '\u0000' + b] = 1; anyPair = true; } }); });
       });
       body.forEach(function (r, idx) {
         var out = [];
@@ -816,8 +832,9 @@ ul.plain li{margin:0 0 10px}
     var births = by('dob birth birthdate bday');
     L.push('', 'The 18 Safe Harbor identifiers',
       '1. Names: ' + note(cols.filter(function (c) { return c.action === 'drop' && c.reason === NAME_FIELD; }).map(function (c) { return c.name; }), 'no name column found.') +
-        (hasNames ? ' A full name from the file\'s name columns (two words of one row\'s names side by side, or with a middle ' +
-          'name between) became [name] in every kept column. When a name column holds an organization (a plan, a fund), its words are hidden there too.' : '') +
+        (hasNames ? ' In every kept column, two words of one row\'s names from the file\'s name columns that sit side by side, or with a middle ' +
+          'name or joining words like de between, became [name]. A name word on its own, or two far apart, stays. When a name column holds an ' +
+          'organization (a plan, a fund), its words are hidden there too.' : '') +
         ' Capitalized words and initials after a person label and a colon (Patient:, Name:, Signature: and the like), up to six with joining words ' +
         'like de between, became [name] in every kept column. A label followed by lowercase words, or a seventh word, stays.' +
         (cols.some(function (c) { return c.payer; }) ? ' A kept payer cell that says self pay and holds more words (a guarantor\'s name, say) became Self pay.' : '') +
