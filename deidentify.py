@@ -80,7 +80,7 @@ AMOUNT = W('amt amount amounts charge charges chg billed allowed alwd allow appr
            'writeoff wo total units unit qty quantity resp responsibility days count cnt rvu rate expected variance')
 PAYER = W('payer payor insurance ins carrier plan fin financial class product network contract lob')
 NAME = W('name patient pt guarantor insured responsible party first last middle mi fname lname relative spouse '
-         'mother father employer emergency contact kin holder policyholder')
+         'mother father employer emergency contact kin holder policyholder surname')
 PERSON = W('patient pt guarantor insured subscriber responsible party relative spouse mother father emergency contact kin '
            'holder policyholder')
 OTHER_PERSON = W('guarantor insured subscriber holder policyholder responsible relative spouse mother father emergency '
@@ -514,10 +514,10 @@ def capitals(text, hide):
 
 def full_names(text, pairs, counts):
     """Two words of one row's names from the file's name columns, side by side or with one middle name between (and
-    only spaces, commas, periods, hyphens, apostrophes, initials or joining words like de or van otherwise), become
-    [name]. A joining word never makes a pair, and a single word stays, so a payer word that is also a surname (Cross)
-    stays."""
-    ms = [m for m in NAME_WORD.finditer(text) if len(key(m.group(0))) >= 2 and key(m.group(0)) not in CONNECTORS]
+    only spaces, commas, periods, hyphens, apostrophes or initials otherwise), become [name]. Two joining words like
+    de and la make no pair unless the row's names hold nothing else (Le, Van), and a single word stays, so a payer
+    word that is also a surname (Cross) stays."""
+    ms = [m for m in NAME_WORD.finditer(text) if len(key(m.group(0))) >= 2]
     hit = set()
     for k in range(len(ms)):
         for b in ms[k + 1:k + 3]:                       # side by side, or with one middle name between
@@ -675,8 +675,8 @@ def run(filename, data, overrides=None, seed=None):
     for r in body:
         ws = [w for i in name_cols for w in words_of(r[i][0]) if len(w) >= 2]
         names |= set(ws)
-        ws = [w for w in ws if w not in CONNECTORS]       # First Name and Last Name pair up across columns
-        pairs |= {(a, b) for a in ws for b in ws if a != b}
+        only = all(w in CONNECTORS for w in ws)          # First Name and Last Name pair up across columns
+        pairs |= {(a, b) for a in ws for b in ws if a != b and (only or a not in CONNECTORS or b not in CONNECTORS)}
     for idx, r in enumerate(body):
         out = []
         for c in cols:

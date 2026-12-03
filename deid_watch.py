@@ -54,11 +54,25 @@ PATTERNS = {
         r'terrace|trail)\b', re.I),
 }
 TOKENS = re.compile(r'\[(?:name|date|phone|email|link|number|address)\]')    # what the de-identifier writes in place
-# a column of names: a name word with a person word (First Name, Guarantor Name), or person words alone (Guarantor 2)
-NAME_COL = re.compile(r'^(?=.*\b(?:name|nm|fname|lname)\b)(?=.*\b(?:patient|pt|guarantor|insured|subscriber|holder|'
-                      r'policyholder|responsible|party|relative|spouse|mother|father|emergency|contact|kin|first|last|'
-                      r'middle|full|legal|preferred)\b)(?!.*\bemployer\b)|^(?:patient|pt|guarantor|insured|subscriber|'
-                      r'responsible party|emergency contact|contact|spouse|relative|name)(?:\s*[0-9]+)?$', re.I)
+# a column of names: a name word with a person word (First Name, PatientName, Guarantor Name), or person words alone
+# (Guarantor 2, Pt First, Surname), never an employer. Headers split into words at case changes and underscores.
+NAME_WORDS = {'name', 'nm', 'fname', 'lname', 'surname'}
+PERSON_WORDS = {'patient', 'pt', 'pat', 'guarantor', 'insured', 'subscriber', 'holder', 'policyholder', 'responsible',
+                'party', 'relative', 'spouse', 'mother', 'father', 'emergency', 'contact', 'kin', 'first', 'last',
+                'middle', 'full', 'legal', 'preferred', 'given', 'member', 'client'}
+BARE_WORDS = {'patient', 'pt', 'pat', 'guarantor', 'insured', 'subscriber', 'responsible', 'party', 'emergency',
+              'contact', 'spouse', 'relative', 'name', 'first', 'last', 'middle', 'given', 'fname', 'lname', 'surname'}
+
+
+def header_words(h):
+    h = re.sub(r'([a-z])([A-Z])', r'\1 \2', h)
+    return [w for w in re.split(r'[^a-z0-9]+', h.lower()) if w and not w.isdigit()]
+
+
+def name_column(h):
+    ws = set(header_words(h))
+    return bool(ws) and 'employer' not in ws and bool((ws & NAME_WORDS and ws & (PERSON_WORDS | {'name'}))
+                                                      or ws <= BARE_WORDS)
 AMOUNT_HDR = re.compile(r'amt|amount|billed|allowed|alwd|aprv|paid|pay|charge|price|fee|total|balance|bal|units?\b|qty|'
                         r'days|count|rvu|rate|adj|copay|coins|deduct', re.I)
 MONEY = re.compile(r'^-?\(?\$?[0-9,]*\.[0-9]{1,2}\)?$')
@@ -262,13 +276,14 @@ def leak_check(name, data, deid_csv, record=None, seed=None):
     joins = {'of', 'and', 'the', 'de', 'del', 'la', 'las', 'los', 'le', 'van', 'der', 'von', 'du', 'da', 'di', 'dos', 'das', 'y', 'et'}
 
     def name_tokens(text):
-        return set(re.findall(r'[^\W\d_]{2,}', unicodedata.normalize('NFC', TOKENS.sub(' ', text)).lower())) - joins
-    person_cols = [i for i, h in enumerate(rh) if NAME_COL.search(h) and h not in kept_same]
+        return set(re.findall(r'[^\W\d_]{2,}', unicodedata.normalize('NFC', TOKENS.sub(' ', text)).lower()))
+    person_cols = [i for i, h in enumerate(rh) if name_column(h) and h not in kept_same]
     people = set()
     for r in every:
         ws = frozenset(w for i in person_cols for w in name_tokens(r[i][0]))
         if len(ws) >= 2:
             people.add(ws)
+    people = list(people)
     owner = {}
     for k, ws in enumerate(people):
         for w in ws:
@@ -279,8 +294,9 @@ def leak_check(name, data, deid_csv, record=None, seed=None):
             seen = {}
             for w in name_tokens(cell):
                 for k in owner.get(w, ()):
-                    seen[k] = seen.get(k, 0) + 1
-            if any(v >= 2 for v in seen.values()):
+                    seen.setdefault(k, set()).add(w)
+            # two words of one row's names, at least one not a joining word unless that row's names are all joining words
+            if any(len(ws) >= 2 and (ws - joins or people[k] <= joins) for k, ws in seen.items()):
                 n += 1
     check('names: no full name from a raw column of names appears anywhere in the copy (%s names checked)'
           % format(len(people), ','), n)

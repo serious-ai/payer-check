@@ -225,7 +225,7 @@ ul.plain li{margin:0 0 10px}
     'writeoff wo total units unit qty quantity resp responsibility days count cnt rvu rate expected variance');
   var PAYER = W('payer payor insurance ins carrier plan fin financial class product network contract lob');
   var NAME = W('name patient pt guarantor insured responsible party first last middle mi fname lname relative spouse ' +
-    'mother father employer emergency contact kin holder policyholder');
+    'mother father employer emergency contact kin holder policyholder surname');
   var PERSON = W('patient pt guarantor insured subscriber responsible party relative spouse mother father emergency contact kin ' +
     'holder policyholder');
   var OTHER_PERSON = W('guarantor insured subscriber holder policyholder responsible relative spouse mother father emergency ' +
@@ -239,7 +239,7 @@ ul.plain li{margin:0 0 10px}
   var CODE_WORDS = W('cpt hcpcs proc procedure icd dx diagnosis diag drg ndc rev revenue mod modifier modifiers carc rarc sv it ' +
     'item service svc code codes tos pos');
   var NAME_SOURCE = W('name patient pt guarantor insured responsible party first last middle mi fname lname relative spouse ' +
-    'mother father emergency contact kin holder policyholder subscriber');   /* the patient's name, and family or household names */
+    'mother father emergency contact kin holder policyholder surname subscriber');   /* the patient's name, and family or household names */
   var CARE = W('care treatment therapy behavioral mental');
   var PAY_PLAN = W('payment pay pmt');   /* Payment Plan, Pay Plan: an arrangement with the patient */
   var NOT_NAME = W('type status class category kind relationship rel employer');
@@ -585,12 +585,12 @@ ul.plain li{margin:0 0 10px}
     });
   }
   /* Two words of one row's names from the file's name columns, side by side or with one middle name between (and
-     only spaces, commas, periods, hyphens, apostrophes, initials or joining words like de or van otherwise), become
-     [name]. A joining word never makes a pair, and a single word stays, so a payer word that is also a surname (Cross)
-     stays. */
+     only spaces, commas, periods, hyphens, apostrophes or initials otherwise), become [name]. Two joining words like
+     de and la make no pair unless the row's names hold nothing else (Le, Van), and a single word stays, so a payer
+     word that is also a surname (Cross) stays. */
   function fullNames(text, pairs, counts) {
     var ms = [], m, re = new RegExp(NAME_WORD.source, 'gu');
-    while ((m = re.exec(text)) !== null) if (len(key(m[0])) >= 2 && !CONNECTORS[key(m[0])]) ms.push({ s: m.index, e: m.index + m[0].length, w: m[0] });
+    while ((m = re.exec(text)) !== null) if (len(key(m[0])) >= 2) ms.push({ s: m.index, e: m.index + m[0].length, w: m[0] });
     var hit = {}, n = 0;
     for (var k = 0; k < ms.length; k++) {
       for (var j = k + 1; j < k + 3 && j < ms.length; j++) {   /* side by side, or with one middle name between */
@@ -718,8 +718,8 @@ ul.plain li{margin:0 0 10px}
       body.forEach(function (r) {
         var ws = [];   /* First Name and Last Name pair up across columns */
         nameCols.forEach(function (i) { wordsOf(r[i][0]).forEach(function (w) { if (len(w) >= 2) { ws.push(w); names[w] = 1; } }); });
-        ws = ws.filter(function (w) { return !CONNECTORS[w]; });
-        ws.forEach(function (a) { ws.forEach(function (b) { if (a !== b) { pairs[a + '\u0000' + b] = 1; anyPair = true; } }); });
+        var only = ws.every(function (w) { return CONNECTORS[w]; });
+        ws.forEach(function (a) { ws.forEach(function (b) { if (a !== b && (only || !CONNECTORS[a] || !CONNECTORS[b])) { pairs[a + '\u0000' + b] = 1; anyPair = true; } }); });
       });
       body.forEach(function (r, idx) {
         var out = [];

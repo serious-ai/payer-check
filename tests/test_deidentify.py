@@ -688,6 +688,7 @@ NEW_CASES = {'selfpay': (selfpay_file, {}), 'typed3': (lambda: typed_file(3), {}
              'across': (lambda: across_file(), {'Notes': 'keep'}), 'across-default': (lambda: across_file(), {}),
              'traps': (lambda: traps_file(), {'Remark': 'keep'}),
              'split': (lambda: split_file(), {}), 'rr1': (lambda: rr1_file(), {'Remark': 'keep'}),
+             'joins': (lambda: joins_file(), {}),
              'filename': (lambda: ('QUELLWRIGHT ZORVIA cpt payment report.csv', SAMPLE_CSV.read_bytes()), {'Remark': 'keep'})}
 
 
@@ -1033,7 +1034,7 @@ def test_rr1_split_name_columns_hide_full_names_in_kept_cells():
 @pytest.mark.parametrize('head,val,payer,want', [
     ('Employer Name', 'State of Texas', 'Sample Health of Texas', 'Sample Health of Texas'),
     ('Patient Name', '"De La Zorvia, Quenna"', 'Clinica De La Sample', 'Clinica De La Sample'),
-    ('Patient Name', '"De La Zorvia, Quenna"', 'QUENNA DE LA ZORVIA', '[name] DE LA [name]')])
+    ('Patient Name', '"De La Zorvia, Quenna"', 'QUENNA DE LA ZORVIA', '[name] [name] [name] [name]')])
 def test_rr1_joining_words_and_employers_make_no_name_pair(head, val, payer, want):
     lines = ['Enc#,%s,Payer Name,Pay Amt' % head] + ['%d,%s,%s,10.00' % (9400 + n, val, payer) for n in range(3)]
     out = table(pick(di.run('org.csv', ('\n'.join(lines) + '\n').encode(), None, 3), '-deidentified.csv'))
@@ -1077,3 +1078,29 @@ def rr1_file():
         lines.append('%d,"De La Zorvia, Quenna",State of Texas,"%s","%s","%s",10.00' % (9100 + n, c, c, c))
     lines += ['%d,"Pirrowyn, Ilsevy",State of Texas,Sample Health of Texas,99213,y,10.00' % (9150 + n) for n in range(30)]
     return 'rr1.csv', ('\n'.join(lines) + '\n').encode('utf-8')
+
+
+# ---------- round 2 review of the follow-up. Every name and row is made up. ----------
+@pytest.mark.parametrize('head,val,cell', [('Patient Name', '"Das, Zorvia"', 'ZORVIA DAS'), ('Patient Name', '"Le, Van"', 'VAN LE'),
+                                           ('Patient Name', '"Le, Zorvia"', 'LE ZORVIA'), ('Patient Name', '"De, Zorvia"', 'Dr. Zorvia De'),
+                                           ('First Name,Last Name', 'Zorvia,Das', 'DAS ZORVIA'),
+                                           ('Given Name,Surname', 'Zorvia,Quellwright', 'QUELLWRIGHT ZORVIA')])
+def test_rr2_names_with_joining_words_and_surname_columns_are_hidden(head, val, cell):
+    lines = ['Enc#,%s,Enc Referring,Pay Amt' % head]
+    lines += ['%d,%s,%s,10.00' % (9000 + n, val if n == 0 else '"Pirrowyn, Ilsevy"' if ',' not in head else 'Ilsevy,Pirrowyn',
+                                  'SAMPLE PROVIDER ONE MD' if n == 0 else cell) for n in range(3)]
+    out = table(pick(di.run('join.csv', ('\n'.join(lines) + '\n').encode(), None, 3), '-deidentified.csv'))
+    assert cell not in {r[1] for r in out[1:]}, out
+
+
+def joins_file():
+    """Names that are or hold joining words, a Given Name and Surname pair, and cells that must stay. Sample data."""
+    rows = [('"Das, Zorvia"', 'Zorvia', 'Das', 'ZORVIA DAS'), ('"Le, Van"', 'Van', 'Le', 'VAN LE'),
+            ('"De La Zorvia, Quenna"', 'Quenna', 'De La Zorvia', 'Clinica De La Sample'),
+            ('"Cross, Ambrel"', 'Ambrel', 'Cross', 'SAMPLE BLUE CROSS PLAN'), ('"Le, Zorvia"', 'Zorvia', 'Le', 'Dr. Zorvia Le')]
+    lines = ['Enc#,Patient Name,Given Name,Surname,Payer Name,Enc Referring,Pay Amt']
+    for n in range(10):
+        a, b, c, d = rows[n % 5]
+        e, f, g, h = rows[(n + 1) % 5]
+        lines.append('%d,%s,%s,%s,%s,%s,10.00' % (9050 + n, a, b, c, h, h))
+    return 'joins.csv', ('\n'.join(lines) + '\n').encode()

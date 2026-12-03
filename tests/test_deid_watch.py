@@ -423,3 +423,38 @@ def test_replacement_tokens_never_count_as_a_raw_value():
     deid = next(v for k, v in di.run('x.csv', data, None, 7).items() if k.endswith('-deidentified.csv'))
     ok, lines = dw.leak_check('x.csv', data, deid)
     assert ok, failed(lines)
+
+
+# ---------- round 2 review of the follow-up ----------
+@pytest.mark.parametrize('heads', [('first_name', 'last_name'), ('PatientFirstName', 'PatientLastName'), ('FName', 'LName'),
+                                   ('Pt First', 'Pt Last'), ('First', 'Last'), ('Member Name',), ('patient_name',), ('PatientName',),
+                                   ('Pat Name',), ('Client Name',), ('Given Name', 'Surname')])
+def test_columns_of_names_under_any_header_feed_the_whole_copy_check(heads, monkeypatch):
+    vals = ['Zorvia', 'Quellwright'] if len(heads) == 2 else ['"Quellwright, Zorvia"']
+    data = ('Enc#,%s,Payer Name,DOS,Pay Amt\n' % ','.join(heads) + ''.join(
+        '%d,%s,QUELLWRIGHT ZORVIA,01/%02d/2026,10.00\n' % (100 + n, ','.join(vals), n + 1) for n in range(6))).encode()
+    monkeypatch.setattr(di, 'full_names', lambda text, pairs, counts: text)
+    deid = next(v for k, v in di.run('x.csv', data, None, 7).items() if k.endswith('-deidentified.csv'))
+    ok, lines = dw.leak_check('x.csv', data, deid)
+    assert not ok and any('full name' in l for l in failed(lines)), failed(lines)
+
+
+@pytest.mark.parametrize('val,cell', [('"Das, Zorvia"', 'ZORVIA DAS'), ('"Le, Van"', 'VAN LE')])
+def test_names_with_joining_words_are_checked_across_the_copy(val, cell, monkeypatch):
+    data = ('Enc#,Patient Name,Payer Name,DOS,Pay Amt\n' + ''.join(
+        '%d,%s,%s,01/%02d/2026,10.00\n' % (100 + n, val, cell, n + 1) for n in range(6))).encode()
+    monkeypatch.setattr(di, 'full_names', lambda text, pairs, counts: text)
+    deid = next(v for k, v in di.run('x.csv', data, None, 7).items() if k.endswith('-deidentified.csv'))
+    ok, lines = dw.leak_check('x.csv', data, deid)
+    assert not ok and any('full name' in l for l in failed(lines)), failed(lines)
+
+
+@pytest.mark.parametrize('head,val,payer', [('Patient Name', '"De La Zorvia, Quenna"', 'Clinica De La Sample'),
+                                            ('Employer Name', 'State of Texas', 'Sample Health of Texas'),
+                                            ('Patient Name', '"Cross, Zorvia"', 'SAMPLE BLUE CROSS PLAN')])
+def test_joining_words_and_single_words_pass_the_whole_copy_check(head, val, payer):
+    data = ('Enc#,%s,Payer Name,DOS,Pay Amt\n' % head + ''.join(
+        '%d,%s,%s,01/%02d/2026,10.00\n' % (100 + n, val, payer, n + 1) for n in range(6))).encode()
+    deid = next(v for k, v in di.run('x.csv', data, None, 7).items() if k.endswith('-deidentified.csv'))
+    ok, lines = dw.leak_check('x.csv', data, deid)
+    assert ok and payer in deid, failed(lines)
