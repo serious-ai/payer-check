@@ -616,7 +616,8 @@ def source_tag(sample, period):
     ymd = lambda d: f'{d[:4]}-{d[4:6]}-{d[6:]}'
     files = ('Sample data, made-up 835 files and fee schedule, made-up practice' if sample
              else "Practice's 835 files and fee schedule, this practice only")
-    return f"{files}, dates of service {ymd(period[0]) + ' to ' + ymd(period[1]) if period[0] else 'unknown'}"
+    known = all(re.fullmatch(r'\d{8}', d) for d in period)  # a malformed date reads as unknown, not a stopped run
+    return f"{files}, dates of service {ymd(period[0]) + ' to ' + ymd(period[1]) if known else 'unknown'}"
 
 
 def anesthesia_tables(lines, payers, anes):

@@ -237,6 +237,23 @@ def test_page_matches_cli_on_edge_cases(browser):
     assert outside(log, url) == []
 
 
+def test_a_malformed_date_of_service_still_runs(browser):
+    """One date of service in the wrong shape tags the dates unknown on both the page and the CLI, and every file is
+    still written. Sample data."""
+    sys.path.insert(0, str(ROOT))
+    import payer_check as pc
+    (a, ta), (b, tb) = fixture_files()[0]
+    files, fees = [(a, ta), (b, tb.replace('DTM|472|20260110~', 'DTM|472|260110~', 1))], fixture_files()[1]
+    py = pc.run(files, fees)
+    assert py['source']['by_code'].endswith('dates of service unknown')
+    ctx, page, log = open_page(browser, PAGE.as_uri())
+    js = page.evaluate("""([files, fees]) => { const r = window.payerCheck.run(files, fees, {});
+        return ['by_payer', 'by_code', 'pull'].map(k => window.payerCheck.toCsv(r[k], r.source[k])); }""", [files, fees])
+    ctx.close()
+    for k, got in zip(('by_payer', 'by_code', 'pull'), js):
+        assert got == pc.to_csv(py[k], py['source'][k]), k
+
+
 def anesthesia_fixture():
     """Made-up anesthesia remits that exercise what the sample doesn't: AD (3 base units, no time), 01996 (no time),
     a code-specific conversion factor, a payer's own base units, rounding up and down, 10-minute units, a missing

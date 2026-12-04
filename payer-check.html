@@ -640,7 +640,7 @@ footer b{color:var(--ink)}
   function sourceTag(sample, period) {
     var ymd = function (d) { return d.slice(0, 4) + '-' + d.slice(4, 6) + '-' + d.slice(6); };
     return (sample ? 'Sample data, made-up 835 files and fee schedule, made-up practice' : "Practice's 835 files and fee schedule, this practice only") +
-      ', dates of service ' + (period[0] ? ymd(period[0]) + ' to ' + ymd(period[1]) : 'unknown');
+      ', dates of service ' + (period.every(function (d) { return /^\d{8}$/.test(d); }) ? ymd(period[0]) + ' to ' + ymd(period[1]) : 'unknown');
   }
   function anesthesiaTables(lines, payers, cfPayers) {
     var byPayer = [];
