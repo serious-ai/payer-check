@@ -623,11 +623,24 @@ footer b{color:var(--ink)}
 
     var at = anesthesiaTables(lines, payers, cfPayers);
     var allDos = lines.map(function (l) { return l.dos; }).filter(Boolean).sort(cmp);
+    var sample = payers.length > 0 && payers.every(function (p) { return p.indexOf('SAMPLE ') === 0; });
+    var period = allDos.length ? [allDos[0], allDos[allDos.length - 1]] : ['', ''];
+    var tag = sourceTag(sample, period);
+    var costTag = tag + '. Cost columns add staff time at illustrative minutes and $' + money(hourlyC) + ' an hour (' + (hourlyC === 3000 ? 'illustrative' : 'your figure') +
+      ') and ' + money(woBp) + '% of denied dollars never recovered (' + (woBp === 4600 ? WRITEOFF_SOURCE : 'your figure') + ')';
     return { files: files.map(function (f) { return f[0]; }), raw_lines: raw.length, lines: lines, by_payer: byPayer, by_code: byCode, pull: pull,
       anes_by_payer: at.byPayer, anes_pull: at.pull,
-      sample: payers.length > 0 && payers.every(function (p) { return p.indexOf('SAMPLE ') === 0; }),
-      period: allDos.length ? [allDos[0], allDos[allDos.length - 1]] : ['', ''],
-      payers_without_fees: payers.filter(function (p) { return !onFile.has(p); }) };
+      sample: sample, period: period,
+      payers_without_fees: payers.filter(function (p) { return !onFile.has(p); }),
+      source: { by_payer: costTag, by_code: tag, pull: tag, anes_by_payer: tag, anes_pull: tag } };
+  }
+  /* Where a row's numbers came from: which files, what scope and which dates of service (payer_check.py source_tag). */
+  var WRITEOFF_SOURCE = 'Premier, March 21, 2024, national, hospitals and health systems on 2022 claims';
+  var SOURCE_TAG = /^(Sample data, made-up 835 files and fee schedule, made-up practice|Practice's 835 files and fee schedule, this practice only), dates of service (\d{4}-\d{2}-\d{2} to \d{4}-\d{2}-\d{2}|unknown)/;
+  function sourceTag(sample, period) {
+    var ymd = function (d) { return d.slice(0, 4) + '-' + d.slice(4, 6) + '-' + d.slice(6); };
+    return (sample ? 'Sample data, made-up 835 files and fee schedule, made-up practice' : "Practice's 835 files and fee schedule, this practice only") +
+      ', dates of service ' + (period[0] ? ymd(period[0]) + ' to ' + ymd(period[1]) : 'unknown');
   }
   function anesthesiaTables(lines, payers, cfPayers) {
     var byPayer = [];
@@ -678,9 +691,10 @@ footer b{color:var(--ink)}
     return { byPayer: byPayer, pull: pull };
   }
   function csvField(v) { v = String(v); return /[",\r\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }
-  function toCsv(rows, sample) {
+  function toCsv(rows, src) {
     if (!rows.length) return '';
-    var keys = Object.keys(rows[0]), src = sample ? 'Sample data' : "Practice's 835 files";
+    if (!SOURCE_TAG.test(src || '')) throw new Error('no source tag for these rows: ' + src);
+    var keys = Object.keys(rows[0]);
     return [['source'].concat(keys)].concat(rows.map(function (r) { return [src].concat(keys.map(function (k) { return r[k]; })); }))
       .map(function (r) { return r.map(csvField).join(','); }).join('\n') + '\n';
   }
@@ -726,8 +740,8 @@ footer b{color:var(--ink)}
   });
 
   function show(r) {
-    outputs = { 'summary-by-payer.csv': toCsv(r.by_payer, r.sample), 'summary-by-payer-and-code.csv': toCsv(r.by_code, r.sample), 'chart-pull-list.csv': toCsv(r.pull, r.sample),
-      'anesthesia-by-payer.csv': toCsv(r.anes_by_payer, r.sample), 'anesthesia-pull-list.csv': toCsv(r.anes_pull, r.sample) };
+    outputs = { 'summary-by-payer.csv': toCsv(r.by_payer, r.source.by_payer), 'summary-by-payer-and-code.csv': toCsv(r.by_code, r.source.by_code), 'chart-pull-list.csv': toCsv(r.pull, r.source.pull),
+      'anesthesia-by-payer.csv': toCsv(r.anes_by_payer, r.source.anes_by_payer), 'anesthesia-pull-list.csv': toCsv(r.anes_pull, r.source.anes_pull) };
     var anes = r.anes_by_payer.length > 0;
     $('anes-results').hidden = !anes;
     [].forEach.call(document.querySelectorAll('.anes-save'), function (b) { b.hidden = !anes; });

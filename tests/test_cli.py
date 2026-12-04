@@ -2,7 +2,7 @@
 
 Everything runs on the synthetic sample in sample-data/ (Sample data, made up end to end).
 """
-import json, subprocess, sys
+import csv, io, json, subprocess, sys
 from decimal import Decimal
 from pathlib import Path
 
@@ -121,14 +121,40 @@ def test_summaries_have_no_patient_fields(result):
     for key in ('by_payer', 'by_code'):
         cols = set(result[key][0])
         assert not cols & {'patient_account', 'acct', 'provider', 'date_of_service', 'file'}, key
-        text = pc.to_csv(result[key], result['sample'])
+        text = pc.to_csv(result[key], result['source'][key])
         assert not any(l['acct'] in text for l in result['lines'][:500]), key
 
 
 def test_sample_label_on_every_row(result):
     for key in ('by_payer', 'by_code', 'pull'):
-        rows = pc.to_csv(result[key], result['sample']).splitlines()
-        assert rows[0].startswith('source,') and all(r.startswith('Sample data,') for r in rows[1:]), key
+        rows = list(csv.reader(io.StringIO(pc.to_csv(result[key], result['source'][key]))))
+        assert rows[0][0] == 'source' and all(r[0].startswith('Sample data,') for r in rows[1:]), key
+
+
+def test_source_tag_on_every_row(result):
+    """Every figure says where it came from: the files, the scope (this practice or a made-up one) and the dates of
+    service. The cost columns also name each outside assumption and its scope. A table with no tag isn't written."""
+    a, b = result['period']
+    dates = f'dates of service {a[:4]}-{a[4:6]}-{a[6:]} to {b[:4]}-{b[4:6]}-{b[6:]}'
+    for key in ('by_payer', 'by_code', 'pull'):
+        for row in csv.DictReader(io.StringIO(pc.to_csv(result[key], result['source'][key]))):
+            assert pc.SOURCE_TAG.match(row['source']) and dates in row['source'] and 'made-up practice' in row['source'], key
+    cost = result['source']['by_payer']
+    assert '$30.00 an hour (illustrative)' in cost and f'46.00% of denied dollars never recovered ({pc.WRITEOFF_SOURCE})' in cost
+    assert 'national' in pc.WRITEOFF_SOURCE
+    with pytest.raises(ValueError, match='no source tag'):
+        pc.to_csv(result['by_payer'], '')
+    with pytest.raises(ValueError, match='no source tag'):
+        pc.to_csv(result['by_payer'], 'Sample data')
+    assert pc.to_csv([], '') == ''
+
+
+def test_source_tag_for_a_real_practice_and_its_own_assumptions():
+    assert pc.source_tag(False, ('20260501', '20260731')) == (
+        "Practice's 835 files and fee schedule, this practice only, dates of service 2026-05-01 to 2026-07-31")
+    assert pc.source_tag(False, ('', '')).endswith('dates of service unknown')
+    r = pc.run(pc.find_835s(SAMPLE / '835'), (SAMPLE / 'fee-schedule.csv').read_text(), dict(hourly='42', writeoff_pct='30'))
+    assert '$42.00 an hour (your figure)' in r['source']['by_payer'] and '30.00% of denied dollars never recovered (your figure)' in r['source']['by_payer']
 
 
 def test_sample_regenerates_identically(tmp_path):

@@ -592,9 +592,31 @@ def run(files, fee_text, opts=None, base_text=''):
     anes_by_payer, anes_pull = anesthesia_tables(lines, payers, anes)
     sample = bool(payers) and all(p.startswith('SAMPLE ') for p in payers)
     dos = sorted(l['dos'] for l in lines if l['dos'])
+    period = (dos[0], dos[-1]) if dos else ('', '')
+    tag = source_tag(sample, period)
+    cost = (f"{tag}. Cost columns add staff time at illustrative minutes and ${money(hourly_c)} an hour "
+            f"({'illustrative' if hourly_c == 3000 else 'your figure'}) and {money(wo_bp)}% of denied dollars never recovered "
+            f"({WRITEOFF_SOURCE if wo_bp == 4600 else 'your figure'})")
     return dict(files=[n for n, _ in files], raw_lines=len(raw), lines=lines, by_payer=by_payer, by_code=by_code, pull=pull,
                 anes_by_payer=anes_by_payer, anes_pull=anes_pull,
-                sample=sample, period=(dos[0], dos[-1]) if dos else ('', ''), payers_without_fees=[p for p in payers if p not in on_file])
+                sample=sample, period=period, payers_without_fees=[p for p in payers if p not in on_file],
+                source=dict(by_payer=cost, by_code=tag, pull=tag, anes_by_payer=tag, anes_pull=tag))
+
+
+WRITEOFF_SOURCE = 'Premier, March 21, 2024, national, hospitals and health systems on 2022 claims'
+# Every figure in an output file carries where it came from: the files it was read from, the scope (this practice only,
+# or a made-up one) and the dates of service. Figures that lean on an outside assumption name it and its scope too.
+SOURCE_TAG = re.compile(r"^(Sample data, made-up 835 files and fee schedule, made-up practice|"
+                        r"Practice's 835 files and fee schedule, this practice only), "
+                        r"dates of service (\d{4}-\d{2}-\d{2} to \d{4}-\d{2}-\d{2}|unknown)")
+
+
+def source_tag(sample, period):
+    """Where a row's numbers came from: which files, what scope and which dates of service."""
+    ymd = lambda d: f'{d[:4]}-{d[4:6]}-{d[6:]}'
+    files = ('Sample data, made-up 835 files and fee schedule, made-up practice' if sample
+             else "Practice's 835 files and fee schedule, this practice only")
+    return f"{files}, dates of service {ymd(period[0]) + ' to ' + ymd(period[1]) if period[0] else 'unknown'}"
 
 
 def anesthesia_tables(lines, payers, anes):
@@ -653,15 +675,18 @@ def anesthesia_tables(lines, payers, anes):
     return by_payer, pull
 
 
-def to_csv(rows, sample):
-    """CSV text with '\\n' line ends and a first column that says where the numbers came from."""
+def to_csv(rows, source):
+    """CSV text with '\\n' line ends and a first column that says where the numbers came from (see source_tag).
+    A table with rows and no source tag stops here, so no output file carries an unsourced figure."""
     if not rows:
         return ''
+    if not SOURCE_TAG.match(source or ''):
+        raise ValueError(f'no source tag for these rows: {source!r}')
     buf = io.StringIO()
     w = csv.writer(buf, lineterminator='\n')
     w.writerow(['source'] + list(rows[0]))
     for r in rows:
-        w.writerow(['Sample data' if sample else "Practice's 835 files"] + [r[k] for k in r])
+        w.writerow([source] + [r[k] for k in r])
     return buf.getvalue()
 
 
@@ -696,7 +721,7 @@ def main(argv=None):
     out.mkdir(parents=True, exist_ok=True)
     written = outputs(r)
     for name, key in written:
-        (out / name).write_text(to_csv(r[key], r['sample']), encoding='utf-8')
+        (out / name).write_text(to_csv(r[key], r['source'][key]), encoding='utf-8')
     if r['sample']:
         print('Sample data: made-up remits from a made-up practice. These numbers are not results.')
     print(f"{len(files)} files, {r['raw_lines']} remit lines, {len(r['lines'])} service lines after reversals, "

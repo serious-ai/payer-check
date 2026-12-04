@@ -230,10 +230,10 @@ def test_page_matches_cli_on_edge_cases(browser):
     url = PAGE.as_uri()
     ctx, page, log = open_page(browser, url)
     js = page.evaluate("""([files, fees]) => { const r = window.payerCheck.run(files, fees, {hourly: '45.5', writeoff_pct: '12.5', slow_days: 20});
-        return ['by_payer', 'by_code', 'pull'].map(k => window.payerCheck.toCsv(r[k], r.sample)); }""", [files, fees])
+        return ['by_payer', 'by_code', 'pull'].map(k => window.payerCheck.toCsv(r[k], r.source[k])); }""", [files, fees])
     ctx.close()
     for k, got in zip(('by_payer', 'by_code', 'pull'), js):
-        assert got == pc.to_csv(py[k], py['sample']), k
+        assert got == pc.to_csv(py[k], py['source'][k]), k
     assert outside(log, url) == []
 
 
@@ -290,11 +290,11 @@ def test_page_matches_cli_on_anesthesia_edge_cases(browser):
     url = PAGE.as_uri()
     ctx, page, log = open_page(browser, url)
     js = page.evaluate("""([files, fees, base]) => { const r = window.payerCheck.run(files, fees, {}, base);
-        return ['by_payer', 'by_code', 'pull', 'anes_by_payer', 'anes_pull'].map(k => window.payerCheck.toCsv(r[k], r.sample)); }""",
+        return ['by_payer', 'by_code', 'pull', 'anes_by_payer', 'anes_pull'].map(k => window.payerCheck.toCsv(r[k], r.source[k])); }""",
                        [files, fees, base])
     ctx.close()
     for k, got in zip(('by_payer', 'by_code', 'pull', 'anes_by_payer', 'anes_pull'), js):
-        assert got == pc.to_csv(py[k], py['sample']), k
+        assert got == pc.to_csv(py[k], py['source'][k]), k
     assert outside(log, url) == []
 
 

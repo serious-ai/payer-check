@@ -65,7 +65,7 @@ The page and the script share one logic, and the tests require them to write byt
 | `anesthesia-by-payer.csv` | Written when the remits hold anesthesia codes. One row per payer: lines checked, contract and paid dollars per unit, and the gap by reason | None |
 | `anesthesia-pull-list.csv` | Written when the remits hold anesthesia codes. Every anesthesia line paid short, with its minutes, units, modifiers, conversion factors and the gap by reason | Yes. Keep it on your computer. |
 
-Every row starts with a `source` column. Files built from the sample remits say "Sample data" on every row.
+Every row starts with a `source` column that says where its numbers came from: the files they were read from, the scope (this practice only) and the dates of service. In `summary-by-payer.csv` it also names each outside assumption behind the cost columns and its scope, such as the 46% write-off share (Premier, March 21, 2024, a national figure). Files built from the sample remits say "Sample data" and "made-up practice" on every row. A table with no source tag stops the run instead of being written, and `tests/test_cli.py` holds that check.
 
 ## How it decides
 

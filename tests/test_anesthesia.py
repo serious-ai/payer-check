@@ -1,5 +1,5 @@
 """Anesthesia mode against the planted answer key in sample-data/anesthesia (Sample data, made up end to end)."""
-import json, subprocess, sys
+import csv, io, json, subprocess, sys
 from collections import Counter
 from pathlib import Path
 
@@ -73,14 +73,14 @@ def test_cost_includes_anesthesia_gap(result):
 def test_summaries_have_no_patient_fields(result):
     for key in ('by_payer', 'by_code', 'anes_by_payer'):
         assert not set(result[key][0]) & {'patient_account', 'acct', 'provider', 'date_of_service', 'file'}, key
-        text = pc.to_csv(result[key], result['sample'])
+        text = pc.to_csv(result[key], result['source'][key])
         assert not any(l['acct'] in text for l in result['lines']), key
 
 
 def test_sample_label_on_every_row(result):
     for key in ('by_payer', 'by_code', 'pull', 'anes_by_payer', 'anes_pull'):
-        rows = pc.to_csv(result[key], result['sample']).splitlines()
-        assert rows[0].startswith('source,') and all(r.startswith('Sample data,') for r in rows[1:]), key
+        rows = list(csv.reader(io.StringIO(pc.to_csv(result[key], result['source'][key]))))
+        assert rows[0][0] == 'source' and all(r[0].startswith('Sample data,') for r in rows[1:]), key
 
 
 def test_sample_regenerates_identically(tmp_path):
