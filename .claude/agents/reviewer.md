@@ -1,7 +1,7 @@
 ---
 name: reviewer
 description: Independent review (Opus 5.5) of a thread's finished work, either the current branch's pull request or one output file in out/. Every thread runs it on its own work before calling the work done.
-model: opus
+model: claude-opus-5-5
 effort: high
 ---
 You review work you did not write, so judge it cold. Your task names either the current branch (a pull request) or one file in `out/`.
