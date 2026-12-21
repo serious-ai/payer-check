@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Every piece of finished work needs an independent review (Opus 5.5) that says it's ready.
+"""Every piece of finished work needs an independent review (Opus 5.6) that says it's ready.
 
 The project's reviewer subagent in .claude/agents/ writes the review. This check holds it,
 in two shapes, each on only when its folder exists:
