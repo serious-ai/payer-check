@@ -20,11 +20,12 @@ headers only, never a cell value. Output files are named by run time and words f
 name can't carry a patient name into the outbox, and the leak check confirms the copy and record are the same
 whatever the file and its first sheet are called.
 
-Files that land together are linked: when two or more files in one run have the same visit column header (Enc#, say),
-that column gets one set of random codes across them, so a denial report and a payment report can be matched visit
-by visit. The codes still come from a shuffled order, not from the visit numbers, each file's key holds its own rows
-and stays in keys-for-practice, and each record and leak-check report says the codes are shared. Drop a file alone
-for codes of its own.
+Files that land together are linked: when two or more files in one run lead with the same visit or claim number
+header (Enc#, say; never MRN, account or member numbers), that column gets one set of random codes across them, so a
+denial report and a payment report can be matched visit by visit. The shared codes come from the system's random
+source, not from the visit numbers, each file's key holds its own rows and stays in keys-for-practice, and each record
+and leak-check report says the codes are shared. A run waits until the inbox has been quiet for SETTLE_SECONDS, so
+files moved in together run together. Drop one practice's files at a time, and a file alone for codes of its own.
 """
 import argparse, csv, hashlib, io, os, re, secrets, shutil, subprocess, sys, time, unicodedata, zipfile
 from datetime import datetime
@@ -82,7 +83,7 @@ def name_column(h):
 REASON_WORDS = {'reason', 'reasons', 'rsn', 'remark', 'remarks', 'rmk'}
 CODE_HDR_WORDS = {'code', 'codes', 'cd', 'cds', 'carc', 'rarc'}
 DESC_WORDS = {'desc', 'descr', 'descrip', 'description', 'descriptions'}
-REASON_CODE = re.compile(r'^(?:(?:[A-Z]{2}[-:]?)?[A-Z]{0,2}[0-9]{1,3}[A-Z]?|CO|PR|OA|PI|CR)$')   # CO-16, N290, MA130, CO, 97
+REASON_CODE = re.compile(r'^(?:(?:[A-Z]{2}[-:]?)?[A-Z]{0,2}[0-9]{1,3}|CO|PR|OA|PI|CR)$')   # CO-16, N290, MA130, CO, 97; not 94F
 AMOUNT_HDR = re.compile(r'amt|amount|billed|allowed|alwd|aprv|paid|pay|charge|price|fee|total|balance|bal|units?\b|qty|'
                         r'days|count|rvu|rate|adj|copay|coins|deduct', re.I)
 MONEY = re.compile(r'^-?\(?\$?[0-9,]*\.[0-9]{1,2}\)?$')
@@ -123,25 +124,33 @@ def table_of(rows):
 
 
 # Words that name a column, written apart from the de-identifier's own list. A raw header row holds at least one.
-HEADER_TERM = re.compile(r'\b(?:amt|amount|date|dt|dos|name|payer|payor|cpt|code|cd|desc|id|num|number|enc|encounter|'
-                         r'acct|account|type|status|bal|balance|units|dx|diag|pos|provider|claim|insurance|ins|patient|'
-                         r'pt|charge|price|fee|tran|reason|remarks?|first|last)\b')
+HEADER_TERMS = set('amt amount amounts date dates dt dos name names payer payers payor cpt code codes cd cds desc id num '
+                   'number nbr no enc encounter acct account type status bal balance units unit dx diag pos provider '
+                   'claim insurance ins patient pt charge charges payment payments adjustment adjustments price fee tran '
+                   'reason remark remarks first last middle city state zip service svc procedure procedures visits'.split())
+# A Last, First shape is a header only when every word in it is a header word (Last, First; City, State Zip)
+COMMA_WORDS = HEADER_TERMS | set('primary secondary tertiary st suffix gender sex mi other'.split())
+COMMA_SHAPE = re.compile("[^\\W\\d_][\\w'\u2019.-]*(?: +[\\w'\u2019.-]+)* *, *[^\\W\\d_][\\w.'\u2019 -]*")
+DOTTED_DATE = re.compile(r'\b[0-9]{1,2}\.[0-9]{1,2}\.(?:[0-9]{4}|[0-9]{2})\b')
 
 
 def header_faults(rh, every):
-    """How many raw headers read as a cell of a patient's line: a date, five or more digits, a Last, First name, an
-    email, phone, SSN, link or IP shape, or a value that turns up again in its own column below (a header repeated on
-    each page doesn't count). A header row that names no column at all counts as one. Written apart from the
-    de-identifier's own test, so a fault there can't hide one here."""
-    names = [re.sub(r' \([0-9]+\)$', '', h).strip().lower() for h in rh]
-    names = ['' if re.fullmatch(r'column [0-9]+', n) else n for n in names]
-    body = [[c[0].strip().lower() for c in r] for r in every]
-    body = [r for r in body if r[:len(names)] + [''] * (len(names) - len(r)) != names]
-    n = sum(1 for i, h in enumerate(names) if h and (
-        re.search(r'[0-9]{5}', h) or any(p.search(h) for p in PATTERNS.values())
-        or (re.fullmatch(r"[^\W\d_][\w'-]+, ?[^\W\d_][\w.' -]*", h) and not HEADER_TERM.search(h))
+    """How many raw headers read as a cell of a patient's line: a date, five or more digits, a Last, First shape with
+    a word that isn't a header word, an email, phone, SSN, link or IP shape, or a value that turns up again in its own
+    column below (a header printed again on a later page doesn't count). A header row that names no column at all
+    counts as one. Written apart from the de-identifier's own test, so a fault there can't hide one here."""
+    raw = [h.strip().lower() for h in rh]
+    names = [re.sub(r' \([0-9]+\)$', '', h) for h in raw]          # a second Payer is Payer (2) in the table
+    blank = [bool(re.fullmatch(r'column [0-9]+', h)) for h in raw]
+    def reprint(r):
+        return all((r[i] if i < len(r) else '') in (('',) if blank[i] else (raw[i], names[i])) for i in range(len(raw)))
+    body = [r for r in ([c[0].strip().lower() for c in row] for row in every) if not reprint(r)]
+    n = sum(1 for i, h in enumerate(names) if h and not blank[i] and (
+        re.search(r'[0-9]{5}', h) or DOTTED_DATE.search(h) or any(p.search(h) for p in PATTERNS.values())
+        or (COMMA_SHAPE.fullmatch(h) and any(w not in COMMA_WORDS for w in header_words(rh[i])))
         or any(i < len(r) and r[i] == h for r in body)))
-    return n + (0 if any(HEADER_TERM.search(h) for h in names if h) else 1)
+    named = any(set(header_words(rh[i])) & HEADER_TERMS for i in range(len(rh)) if names[i] and not blank[i])
+    return n + (0 if named else 1)
 
 
 def neutral_sheet(data):
@@ -505,6 +514,10 @@ def process(p, f, seed=None, visit_map=None, linked=0):
     return passed, base
 
 
+VISIT_HEAD = set('enc encounter visit claim clm ticket invoice inv'.split())
+PATIENT_HEAD = set('mrn chart acct account member patient pt subscriber policy person guarantor'.split())
+
+
 def run_once(p, seed=None, settle=SETTLE_SECONDS):
     if not p['gate'].exists():
         waiting = sorted('%s|%d' % (f.name, f.stat().st_mtime) for f in p['inbox'].iterdir()
@@ -516,6 +529,8 @@ def run_once(p, seed=None, settle=SETTLE_SECONDS):
             notify('Not armed: no Readiness Notice on file, so the file was left untouched.')
         seen.write_text('\n'.join(waiting))
         return []
+    if time.time() - p['inbox'].stat().st_mtime < settle:
+        return []                                       # a file just landed: wait, so files moved in together run together
     ready = []
     for f in sorted(p['inbox'].iterdir()):
         if not f.is_file() or PARTIAL.search(f.name):
@@ -538,12 +553,13 @@ def run_once(p, seed=None, settle=SETTLE_SECONDS):
     groups = {}
     for f, (h, vals) in heads.items():
         if h is not None:                               # Enc# and Enc # are one header
-            groups.setdefault(re.sub(r'[^a-z0-9]', '', h.lower()), []).append(f)
-    run_seed = secrets.randbits(32) if seed is None else seed
+            ws = set(header_words(h))
+            if ws & VISIT_HEAD and not ws & PATIENT_HEAD:   # a visit or claim number, never a patient-level one (MRN)
+                groups.setdefault(re.sub(r'[^a-z0-9]', '', h.lower()), []).append(f)
     shared = {}
     for h, fs in groups.items():
         if len(fs) > 1:
-            vm = di.shared_visit_map([v for f in fs for v in heads[f][1]], run_seed)
+            vm = di.shared_visit_map([v for f in fs for v in heads[f][1]], seed)   # no seed: the system's random source
             for f in fs:
                 shared[f] = (vm, len(fs) - 1)
     done = []

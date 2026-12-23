@@ -172,7 +172,7 @@ ul.plain li{margin:0 0 10px}
 <p class="eyebrow">What it does</p>
 <h2>Safe Harbor, column by column</h2>
 <ul class="plain">
-<li><b>The header row has to be real.</b> If the file was saved without its row of column names, the first patient's line would become the headers, so the page stops when that row holds a date, a long number, a phone number or a Last, First name, repeats a value from the lines below it, or has no word that names a column (Date, Amt, Payer, Code). Export with the header row on.</li>
+<li><b>The header row has to be real.</b> If the file was saved without its row of column names, the first patient's line would become the headers, so the page stops when that row holds a date in any written shape, a long number, a phone number or a Last, First name, repeats a value from the lines below it, or has no word that names a column (Date, Amt, Payer, Code). Export with the header row on.</li>
 <li><b>Total and footer lines</b> are left out: a line that fills fewer than half of the columns most lines fill, like a grand total or a printed-by line, and any line with only one cell filled. A real line with few cells filled can be left out too, so check the count the record gives before sending.</li>
 <li><b>Account, encounter, claim and member numbers</b> become random codes. A code isn't made from anything about the patient, and the same number always gets the same code, so lines from one visit stay together.</li>
 <li><b>Every date</b> becomes its year. When a report has a service date and a payment date, the days between them are worked out first and added as a column.</li>
@@ -235,13 +235,13 @@ ul.plain li{margin:0 0 10px}
     'reasons rsn desc descr descrip description descriptions remark remarks rmk explanation explain instruction ' +
     'instructions complaint summary response responses action actions info information');
   var CODED_TEXT = W('reason reasons rsn remark remarks rmk');   /* Reason Code, Remark Codes, Adj Reason Cd hold codes */
-  var ADJ = W('adj adjustment adjustments');   /* Adj Reason Cd names a code, not an amount */
+  var MONEY = W('amt amount amounts total balance bal dollars');   /* Adj Reason Cd Amt holds amounts, not codes */
   var CODE_HEAD = W('code codes cd cds carc rarc');   /* beside a reason or remark word: Rsn Cds/Remarks */
   var CODES_ONLY = 'reason or remark codes, other words removed';
   var FLAG_VALUES = W('yes no y n true false open closed');   /* a column of these alone holds nothing about the patient */
   var FLAG = 'a yes or no flag';
   /* a claim adjustment or remark code: CO-16, PR 1, OA23, N290, MA130, M15, B7, a bare group code (CO) or number (97) */
-  var CODE_TOKEN = /^(?:(?:CO|PR|OA|PI|CR)(?:[-: ]?[A-Z]{0,2}[0-9]{1,3}[A-Z]?)?|[A-Z]{0,2}[0-9]{1,3}[A-Z]?)$/;
+  var CODE_TOKEN = /^(?:(?:CO|PR|OA|PI|CR)(?:[-: ]?[A-Z]{0,2}[0-9]{1,3})?|[A-Z]{0,2}[0-9]{1,3})$/;   /* no 94F */
   var DESCRIBES = W('desc descr descrip description descriptions');
   var CODE_WORDS = W('cpt hcpcs proc procedure icd dx diagnosis diag drg ndc rev revenue mod modifier modifiers carc rarc sv it ' +
     'item service svc code codes tos pos');
@@ -327,7 +327,7 @@ ul.plain li{margin:0 0 10px}
     /* free text and patient names before provider and payer: Provider Comments is free text, Patient Payer Name a name */
     var ft = hits(t, FREETEXT);
     if (ft.length && hits(ft, CODED_TEXT).length === ft.length && hits(t, CODE_HEAD).length &&
-        !hits(t, NAME).length && !hits(t, PERSON).length && !hits(t, ID).length && !hits(t, ID_SUFFIX).length && !hits(t, AMOUNT).filter(function (w) { return !ADJ[w]; }).length)
+        !hits(t, NAME).length && !hits(t, PERSON).length && !hits(t, ID_SUFFIX).length && !hits(t, MONEY).length)
       return ['keep', CODES_ONLY];   /* Reason Code, Remark Codes, Rsn Cds/Remarks, Adj Reason Cd */
     var words = t.filter(function (w) { return !/^[0-9]+$/.test(w); });
     if (ft.length) return ['drop', FREE_TEXT];
@@ -515,20 +515,24 @@ ul.plain li{margin:0 0 10px}
     "repeated below it, or no word such as Date, Amt, Payer or Code). If the file has no header row, add a row " +
     "of column names above the first line and run it again";
   /* A word that names a column. A real export's header row holds at least one; a patient's line rarely does. */
-  var HEADER_WORDS = W('amt amount amounts date dt dos name nm payer payor cpt hcpcs code codes cd cds desc descr description ' +
+  var HEADER_WORDS = W('amt amount amounts date dates dt dos name nm payer payers payor cpt hcpcs code codes cd cds desc descr ' +
+    'description charges payments adjustments procedures visits ' +
     'id num number nbr enc encounter acct account type status bal balance qty units unit dx diag diagnosis ' +
     'pos modifier mod svc service proc procedure ins insurance carrier patient pt mrn claim tran transaction ' +
     'rendering referring prov provider loc location facility dept remark remarks reason rsn price fee charge ' +
     'chg allowed alwd aprv adj ded copay coins dob ssn phone address city zip email sex gender age');
   var PERSONAL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}|(?:^|[^0-9])[0-9]{3}-[0-9]{2}-[0-9]{4}(?![0-9])|(?:\([0-9]{3}\) ?|(?:^|[^0-9])[0-9]{3}[-. ])[0-9]{3}[-. ][0-9]{4}(?![0-9])/;
-  var COMMA_NAME = /^[\p{L}\p{M}][\p{L}\p{M}0-9'-]+, ?[\p{L}\p{M}][\p{L}\p{M}0-9.' -]*$/u;
+  var COMMA_NAME = /^[\p{L}\p{M}][\p{L}\p{M}0-9'\u2019.-]*(?: +[\p{L}\p{M}0-9'\u2019.-]+)* *, *[\p{L}\p{M}][\p{L}\p{M}0-9.'\u2019 -]*$/u;
+  var NAME_PARTS = W('primary secondary tertiary state st suffix gender sex seq sequence other');   /* Payer Name, Primary */
+  var HEADER_DATE = new RegExp(DATES_IN_TEXT + '|\\b[0-9]{1,2}\\.[0-9]{1,2}\\.(?:[0-9]{4}|[0-9]{2})\\b', 'i');
   function trimmed(row) {
     var out = row.map(function (c) { return c[0].trim(); });
     while (out.length && !out[out.length - 1]) out.pop();
     return out;
   }
-  /* True when the row taken as the column headers reads as a patient's line: a cell holding a date, five or more
-     digits in a row, an email, phone or Social Security number shape, or a Last, First name that names no column; a
+  /* True when the row taken as the column headers reads as a patient's line: a cell holding a date in any written
+     shape, five or more digits in a row, an email, phone or Social Security number shape, or a Last, First shape with
+     a word no header rule knows (Last, First and City, State Zip are headers; Day, Priya is not); a
      cell whose value turns up again in its own column below (a header repeated on each page doesn't count); or no
      cell holding a word that names a column (HEADER_WORDS). */
   function dataLike(rows, h) {
@@ -538,8 +542,8 @@ ul.plain li{margin:0 0 10px}
     for (var i = 0; i < head.length; i++) {
       var v = head[i];
       if (!v) continue;
-      if (parseDate([v, null]) !== null || /[0-9]{5}/.test(v) || PERSONAL.test(v) ||
-          (COMMA_NAME.test(v) && classify(v)[1] === 'not recognized') ||
+      if (parseDate([v, null]) !== null || HEADER_DATE.test(v) || /[0-9]{5}/.test(v) || PERSONAL.test(v) ||
+          (COMMA_NAME.test(v) && tokens(v).some(function (w) { return !/^[0-9]+$/.test(w) && classify(w)[1] === 'not recognized' && !NAME_PARTS[w]; })) ||
           below.some(function (r) { return i < r.length && r[i][0].trim() === v; })) return true;
       if (hits(tokens(v), HEADER_WORDS).length) named = true;
     }
@@ -764,9 +768,10 @@ ul.plain li{margin:0 0 10px}
           }
         }
         var auto = action;
-        if (Object.prototype.hasOwnProperty.call(overrides, name)) { action = overrides[name]; reason = 'set by hand'; }
+        var coded = classify(name)[1] === CODES_ONLY;   /* kept by hand or not, a code column holds codes only */
+        if (Object.prototype.hasOwnProperty.call(overrides, name)) { action = overrides[name]; reason = 'set by hand' + (coded && overrides[name] === 'keep' ? ', ' + CODES_ONLY : ''); }
         var first = filled.length ? filled[0] : null;
-        return { i: i, name: name, action: action, auto: auto, reason: reason, filled: filled.length, scan: auto === 'drop' && action === 'keep', runs: !(namesOnly(name) && classify(name)[1] === FREE_TEXT), named: nameHeader(name) && ((hits(tokens(name), NAME_HEAD).length > 0 && filled.length > 0) || filled.some(function (c) { return nameWords(c[0]).length > 0; })), payer: action === 'keep' && classify(name)[1] === 'payer or plan details', example: !first ? '' : first[1] !== null ? new Date(first[1] * 864e5).toISOString().slice(0, 10) : first[0] };
+        return { i: i, name: name, action: action, auto: auto, reason: reason, filled: filled.length, codes: coded && action === 'keep', scan: auto === 'drop' && action === 'keep', runs: !(namesOnly(name) && classify(name)[1] === FREE_TEXT), named: nameHeader(name) && ((hits(tokens(name), NAME_HEAD).length > 0 && filled.length > 0) || filled.some(function (c) { return nameWords(c[0]).length > 0; })), payer: action === 'keep' && classify(name)[1] === 'payer or plan details', example: !first ? '' : first[1] !== null ? new Date(first[1] * 864e5).toISOString().slice(0, 10) : first[0] };
       });
 
       if (seed === undefined || seed === null) seed = randomSeed();   /* the page keeps one per chosen file, so codes hold across changes */
@@ -822,7 +827,7 @@ ul.plain li{margin:0 0 10px}
             v = scrub(cell, inline, c.reason === 'an amount or count', c.scan ? names : null, c.runs, c.scan, c.scan || c.payer);
             if (!c.scan && anyPair) v = fullNames(v, pairs, inline);
             if (c.payer) v = selfPay(v, inline);
-            if (c.reason === CODES_ONLY) v = codesOnly(v, inline);
+            if (c.codes) v = codesOnly(v, inline);
           }
           out.push(v);
         });

@@ -88,6 +88,7 @@ def drop(box, name='SMITH JOHN cpt payment report 11-21-2025 to 11-20-2026.csv',
     f.write_bytes(data if data is not None else SAMPLE.read_bytes())
     t = time.time() - age
     os.utime(f, (t, t))
+    os.utime(box['inbox'], (t, t))                      # the inbox has been quiet as long as the file
     return f
 
 
@@ -618,3 +619,79 @@ def test_a_file_alone_or_with_another_visit_header_keeps_its_own_codes(box):
     for p in box['outbox'].iterdir():
         if p.name.endswith('-leak-check.txt'):
             assert 'Visit codes: this file only' in p.read_text()
+
+
+def _header_case_files():
+    sys.path.insert(0, str(ROOT / 'tests'))
+    import test_deidentify as td
+    return td
+
+
+@pytest.mark.parametrize('case', ['a date', 'a long number', 'a value repeated below', 'a Last, First name', 'a phone number',
+                                  'a two-word last name', 'a suffix', 'a curly apostrophe', 'a surname that is a header word',
+                                  'a day-month date', 'a written-out date', 'a year-first date', 'a date after a word',
+                                  'a dotted date', 'no word that names a column'])
+def test_the_leak_check_alone_stops_each_headerless_shape(case, monkeypatch):
+    td = _header_case_files()
+    monkeypatch.setattr(di, 'data_like', lambda rows, h: False)       # the de-identifier's own test switched off
+    data = td.no_header_file(case)
+    f = di.run('x.csv', data, None, 7)
+    ok, lines = dw.leak_check('x.csv', data, next(v for k, v in f.items() if k.endswith('-deidentified.csv')),
+                              next(v for k, v in f.items() if k.endswith('-deid-record.txt')), 7)
+    assert not ok and len(lines) == 1 and 'headers' in lines[0], lines
+    assert not re.search(r'Quorvel|Samplemer|Quenna|Priya|Price', lines[0])
+
+
+@pytest.mark.parametrize('case', ['bare last first', 'city state zip', 'underscores', 'capitals', 'camel case', 'numbered'])
+def test_the_leak_check_passes_true_header_rows(case):
+    td = _header_case_files()
+    head = td.TRUE_HEADS[case]
+    lines = [head]
+    for n in range(12):
+        if n == 6:
+            lines.append(head)                                        # the header printed again on page two
+        lines.append('%d,03/%02d/2026,SAMPLE PATIENT %02d,99214,SAMPLE PLAN A,82.00' % (5100 + n, n + 1, n))
+    data = ('\n'.join(lines) + '\n').encode()
+    f = di.run('x.csv', data, None, 7)
+    rh, every = dw.raw_table('x.csv', data)
+    assert dw.header_faults(rh, every) == 0, case
+
+
+def test_an_age_left_in_a_reason_code_column_is_caught(monkeypatch):
+    lines = ['Enc#,DOS,Payer Name,CPT,Billed Amt,Rsn Cds/Remarks']
+    for n in range(25):
+        lines.append('%d,03/%02d/2026,SAMPLE PLAN A,99214,165.00,CO-45 pt 94F' % (8700 + n, n % 28 + 1))
+    data = ('\n'.join(lines) + '\n').encode()
+    monkeypatch.setattr(di, 'CODE_TOKEN', re.compile(r'^(?:(?:CO|PR|OA|PI|CR)(?:[-: ]?[A-Z]{0,2}[0-9]{1,3}[A-Z]?)?|'
+                                                     r'[A-Z]{0,2}[0-9]{1,3}[A-Z]?)$'))   # the old shape, which kept 94F
+    deid = next(v for k, v in di.run('x.csv', data, None, 7).items() if k.endswith('-deidentified.csv'))
+    assert '94F' in deid
+    ok, lines = dw.leak_check('x.csv', data, deid)
+    assert not ok and any('codes only' in l for l in failed(lines)), failed(lines)
+
+
+def test_files_led_by_a_patient_number_are_not_linked(box):
+    box['gate'].write_text('armed\n')
+    drop(box, name='cpt payment report.csv', data=visit_file(range(5000, 5030), head='MRN'))
+    drop(box, name='denial report.csv', data=visit_file(range(5020, 5040), 'SAMPLE PLAN B', head='MRN'))
+    done = dw.run_once(box, seed=None)
+    assert len(done) == 2 and all(ok for ok, _ in done)
+    for p in box['outbox'].iterdir():
+        if p.name.endswith('-leak-check.txt'):
+            assert 'Visit codes: this file only' in p.read_text()
+
+
+def test_files_still_landing_wait_so_they_run_together(box):
+    box['gate'].write_text('armed\n')
+    drop(box, name='cpt payment report.csv', data=visit_file(range(5000, 5030)))
+    second = box['inbox'] / 'denial report.csv'
+    second.write_bytes(visit_file(range(5020, 5040), 'SAMPLE PLAN B'))   # just moved in: the inbox changed now
+    t = time.time() - 60
+    os.utime(second, (t, t))                                          # a move keeps the download's own time
+    assert dw.run_once(box, seed=None) == [] and second.exists()
+    os.utime(box['inbox'], (t, t))
+    done = dw.run_once(box, seed=None)
+    assert len(done) == 2 and all(ok for ok, _ in done)
+    for p in box['outbox'].iterdir():
+        if p.name.endswith('-leak-check.txt'):
+            assert 'Visit codes: shared with 1 other file(s)' in p.read_text()

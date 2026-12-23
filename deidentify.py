@@ -27,7 +27,8 @@ header, then checked by its contents:
     beside it, and a care, treatment, behavioral or payment plan. These rules come before the provider and payer
     rules, so Provider Comments and Insurance Notes drop too. A reason or remark header with a code word in it (Reason
     Code, Remark Codes, Rsn Cds/Remarks) holds codes, not text: it stays, and every word in a cell that isn't shaped
-    like a code (CO-16, N290, MA130) is removed, and bare numbers go too in a cell that had other words. A column it doesn't otherwise recognize stays when every filled cell
+    like a code (CO-16, N290, MA130) is removed, and bare numbers go too in a cell that had other words. A column it
+    doesn't otherwise recognize stays when every filled cell
     is yes, no, y, n, true, false, open or closed (Still open?). Any other column the header rules keep drops as free text too
     when at least half its cells read as typed in lowercase (and, in a payer or provider column, most cells differ),
     or from 20 rows when most of its cells differ and average over 25 characters.
@@ -93,13 +94,13 @@ FREETEXT = W('note notes nte comment comments cmt cmts cmnt memo memos message m
              'reasons rsn desc descr descrip description descriptions remark remarks rmk explanation explain instruction '
              'instructions complaint summary response responses action actions info information')
 CODED_TEXT = W('reason reasons rsn remark remarks rmk')      # Reason Code, Remark Codes, Adj Reason Cd hold codes
-ADJ = W('adj adjustment adjustments')                       # Adj Reason Cd names a code, not an amount
+MONEY = W('amt amount amounts total balance bal dollars')    # Adj Reason Cd Amt holds amounts, not codes
 CODE_HEAD = W('code codes cd cds carc rarc')                  # beside a reason or remark word: Rsn Cds/Remarks
 CODES_ONLY = 'reason or remark codes, other words removed'
 FLAG_VALUES = W('yes no y n true false open closed')        # a column of these alone holds nothing about the patient
 FLAG = 'a yes or no flag'
 # a claim adjustment or remark code: CO-16, PR 1, OA23, N290, MA130, M15, B7, a bare group code (CO) or number (97)
-CODE_TOKEN = re.compile(r'^(?:(?:CO|PR|OA|PI|CR)(?:[-: ]?[A-Z]{0,2}[0-9]{1,3}[A-Z]?)?|[A-Z]{0,2}[0-9]{1,3}[A-Z]?)$')
+CODE_TOKEN = re.compile(r'^(?:(?:CO|PR|OA|PI|CR)(?:[-: ]?[A-Z]{0,2}[0-9]{1,3})?|[A-Z]{0,2}[0-9]{1,3})$')   # no 94F
 DESCRIBES = W('desc descr descrip description descriptions')
 CODE_WORDS = W('cpt hcpcs proc procedure icd dx diagnosis diag drg ndc rev revenue mod modifier modifiers carc rarc sv it '
                'item service svc code codes tos pos')
@@ -223,7 +224,7 @@ def classify(header):
     if t & DATE or (t & DATE_RANGE and t & SERVICE):
         return 'year', 'a date'
     # free text and patient names before provider and payer: Provider Comments is free text, Patient Payer Name a name
-    if t & FREETEXT and t & FREETEXT <= CODED_TEXT and t & CODE_HEAD and not t & (NAME | PERSON | ID | ID_SUFFIX | AMOUNT - ADJ):
+    if t & FREETEXT and t & FREETEXT <= CODED_TEXT and t & CODE_HEAD and not t & (NAME | PERSON | ID_SUFFIX | MONEY):
         return 'keep', CODES_ONLY               # Reason Code, Remark Codes, Rsn Cds/Remarks, Adj Reason Cd
     words = [w for w in tl if not w.isdigit()]
     if t & FREETEXT:
@@ -421,14 +422,17 @@ NO_HEADER = ("the first full row doesn't read as column names (it holds a date, 
              "repeated below it, or no word such as Date, Amt, Payer or Code). If the file has no header row, add a row "
              "of column names above the first line and run it again")
 # A word that names a column. A real export's header row holds at least one; a patient's line rarely does.
-HEADER_WORDS = W('amt amount amounts date dt dos name nm payer payor cpt hcpcs code codes cd cds desc descr description '
+HEADER_WORDS = W('amt amount amounts date dates dt dos name nm payer payers payor cpt hcpcs code codes cd cds desc descr '
+                 'description charges payments adjustments procedures visits '
                  'id num number nbr enc encounter acct account type status bal balance qty units unit dx diag diagnosis '
                  'pos modifier mod svc service proc procedure ins insurance carrier patient pt mrn claim tran transaction '
                  'rendering referring prov provider loc location facility dept remark remarks reason rsn price fee charge '
                  'chg allowed alwd aprv adj ded copay coins dob ssn phone address city zip email sex gender age')
 PERSONAL = re.compile(r'[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}|(?:^|[^0-9])[0-9]{3}-[0-9]{2}-[0-9]{4}(?![0-9])'
                       r'|(?:\([0-9]{3}\) ?|(?:^|[^0-9])[0-9]{3}[-. ])[0-9]{3}[-. ][0-9]{4}(?![0-9])')
-COMMA_NAME = re.compile("^[%s][%s0-9'-]+, ?[%s][%s0-9.' -]*$" % (LETTERS, LETTERS, LETTERS, LETTERS))
+COMMA_NAME = re.compile("^[%s][%s0-9'\u2019.-]*(?: +[%s0-9'\u2019.-]+)* *, *[%s][%s0-9.'\u2019 -]*$" % ((LETTERS,) * 5))
+NAME_PARTS = W('primary secondary tertiary state st suffix gender sex seq sequence other')   # Payer Name, Primary
+HEADER_DATE = re.compile(DATES_IN_TEXT + r'|\b[0-9]{1,2}\.[0-9]{1,2}\.(?:[0-9]{4}|[0-9]{2})\b', A | re.I)
 
 
 def trimmed(row):
@@ -439,8 +443,9 @@ def trimmed(row):
 
 
 def data_like(rows, h):
-    """True when the row taken as the column headers reads as a patient's line: a cell holding a date, five or more
-    digits in a row, an email, phone or Social Security number shape, or a Last, First name that names no column; a
+    """True when the row taken as the column headers reads as a patient's line: a cell holding a date in any written
+    shape, five or more digits in a row, an email, phone or Social Security number shape, or a Last, First shape with
+    a word no header rule knows (Last, First and City, State Zip are headers; Day, Priya is not); a
     cell whose value turns up again in its own column below (a header repeated on each page doesn't count); or no
     cell holding a word that names a column (HEADER_WORDS)."""
     head = trimmed(rows[h])
@@ -449,8 +454,9 @@ def data_like(rows, h):
     for i, v in enumerate(head):
         if not v:
             continue
-        if (parse_date((v, None)) is not None or re.search('[0-9]{5}', v) or PERSONAL.search(v)
-                or (COMMA_NAME.match(v) and classify(v)[1] == 'not recognized')
+        if (parse_date((v, None)) is not None or HEADER_DATE.search(v) or re.search('[0-9]{5}', v) or PERSONAL.search(v)
+                or (COMMA_NAME.match(v) and any(classify(w)[1] == 'not recognized' and w not in NAME_PARTS
+                                                for w in tokens(v) if not w.isdigit()))
                 or any(i < len(r) and r[i][0].strip() == v for r in below)):
             return True
         if set(tokens(v)) & HEADER_WORDS:
@@ -710,16 +716,21 @@ def visit_values(data):
     return None, []
 
 
-def shared_visit_map(values, seed):
+def shared_visit_map(values, seed=None):
     """One random code per distinct visit value across several files: V plus a number from a shuffled order, so a
-    code says nothing about the visit and two files from one run can be matched on it."""
+    code says nothing about the visit and two files from one run can be matched on it. With no seed the order comes
+    from the system's random source (the watched folder); a seed makes it repeatable for the tests."""
     distinct, known = [], set()
     for v in values:
         if v not in known:
             known.add(v)
             distinct.append(v)
     width_n = max(4, len(str(len(distinct))))
-    order = shuffled(range(len(distinct)), mulberry32((seed ^ 0x5BD1E995) & 0xFFFFFFFF))
+    if seed is None:
+        order = list(range(len(distinct)))
+        secrets.SystemRandom().shuffle(order)
+    else:
+        order = shuffled(range(len(distinct)), mulberry32((seed ^ 0x5BD1E995) & 0xFFFFFFFF))
     return {distinct[k]: 'V' + str(n + 1).zfill(width_n) for n, k in enumerate(order)}
 
 
@@ -751,9 +762,11 @@ def run(filename, data, overrides=None, seed=None, visit_map=None):
                           (len(filled) >= 20 and varied and sum(len(x) for x in texts) > 25 * len(texts))):
                 action, reason = 'drop', FREE_TEXT
         auto = action
+        coded = classify(name)[1] == CODES_ONLY                # kept by hand or not, a code column holds codes only
         if name in overrides:
-            action, reason = overrides[name], 'set by hand'
+            action, reason = overrides[name], 'set by hand' + (', ' + CODES_ONLY if coded and overrides[name] == 'keep' else '')
         cols.append({'i': i, 'name': name, 'action': action, 'reason': reason, 'filled': len(filled),
+                     'codes': coded and action == 'keep',
                      'scan': auto == 'drop' and action == 'keep',
                      'runs': not (names_only(name) and classify(name)[1] == FREE_TEXT),
                      'named': name_header(name) and bool((set(tokens(name)) & NAME_HEAD and filled) or any(name_words(c[0]) for c in filled)),
@@ -838,7 +851,7 @@ def run(filename, data, overrides=None, seed=None, visit_map=None):
                     v = full_names(v, pairs, inline)
                 if c['payer']:
                     v = self_pay(v, inline)
-                if c['reason'] == CODES_ONLY:
+                if c['codes']:
                     v = codes_only(v, inline)
             out.append(v)
         if derived:
