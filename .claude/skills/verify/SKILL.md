@@ -29,27 +29,35 @@ The files don't depend on each other. Run these side by side:
 .venv/bin/python -m pytest -q tests/test_pnl_normalizer.py
 ```
 
-A skipped page test isn't a pass. It means the browser isn't installed.
+A skip isn't a pass. It means a package from `requirements-dev.txt` isn't installed. A missing browser shows as an error.
 
 ## 2. Use the page you changed
 
-Open the file itself in a browser, choose its sample files and run it:
+Open the file itself in a browser, choose its sample files and run it. Many agent browsers won't open a file from disk, so use the Playwright in `.venv`:
 
 | Page | Sample files | Answer key |
 | --- | --- | --- |
 | `payer-check.html` | `sample-data/835` and `sample-data/fee-schedule.csv` | `sample-data/answer-key.json` |
 | `payer-check.html`, anesthesia | `sample-data/anesthesia/835`, `fee-schedule.csv` and `base-units.csv` beside it | `sample-data/anesthesia/answer-key.json` |
 | `deidentify.html` | `sample-data/deid/sample-cpt-payment-report.xlsx` | None. Read the record file |
-| `pnl-normalizer.html` | Every CSV in `sample-data/pnl` | `sample-data/pnl/answer-key.json` |
+| `pnl-normalizer.html` | Every CSV in `sample-data/pnl`, with NPs and PAs set to 5.5 and family name `Samplefam` | `sample-data/pnl/answer-key.json` |
 
-- The Sample data label shows wherever that tool prints one.
+- The payer check's results show the Sample data label. The other two tools don't have one.
 - The Network panel stays empty from the click to the last save.
 - The page reads well at 390px wide and at desktop width.
-- Give it a wrong file once. The message says what to do next and quotes nothing from the file.
+- Give it a wrong file once. The message never quotes a patient. The payer check's rates errors quote headers and cells today, so report that as known and don't add another.
+
+For a demo, open it and press every button. For the hands-off scrub, run it in a temporary folder and read all three files it leaves:
+
+```bash
+T=$(mktemp -d) && mkdir -p "$T/root/inbox" && echo test > "$T/root/ARMED" && cp sample-data/deid/sample-cpt-payment-report.csv "$T/root/inbox/" && python3 deid_watch.py run-once --root "$T/root" --outbox "$T/outbox" --settle 0 && ls "$T/outbox"
+```
+
+Always pass `--root` and `--outbox`, and never run the installer to test a change.
 
 ## 3. Changed a rule? Change both copies
 
-Each page and its script share one logic. Change them together, then add a sample row that the old rule got wrong. For the de-identifier, also check whether the leak check in `deid_watch.py` would have caught the mistake alone. If not, fix that separately and don't share code between them.
+Each tool's page and script share one logic (the demos have no script). Change them together, then add a row that the old rule got wrong in the matching `tools/make_*.py`, and rebuild the sample and its answer key. For the de-identifier, also check whether the leak check in `deid_watch.py` would have caught the mistake alone. If not, fix that separately and don't share any more code between them.
 
 ## Done means
 
