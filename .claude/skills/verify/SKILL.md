@@ -46,12 +46,15 @@ Open the file itself in a browser, choose its sample files and run it. Many agen
 - The Network panel stays empty from the click to the last save.
 - The page reads well at 390px wide and at desktop width.
 - Give it a wrong file once. The message never quotes a patient. The payer check's rates errors quote headers and cells today, so report that as known and don't add another.
+- For the de-identifier, also give it the sample CSV with its first four lines (two title lines, a blank line and the header row) taken off, as `tail -n +5` leaves it. It has to stop with the fixed message about column names, quoting nothing.
 
 For a demo, open it and press every button. For the hands-off scrub, run it in a temporary folder and read all three files it leaves:
 
 ```bash
 T=$(mktemp -d) && mkdir -p "$T/root/inbox" && echo test > "$T/root/ARMED" && cp sample-data/deid/sample-cpt-payment-report.csv "$T/root/inbox/" && python3 deid_watch.py run-once --root "$T/root" --outbox "$T/outbox" --settle 0 && ls "$T/outbox"
 ```
+
+Then run it twice more in fresh folders: once with that headerless copy in the inbox, which must leave only a `-BLOCKED.txt` that names the header problem, and once with two copies of the sample under different names moved in together, whose leak-check reports must both say the visit codes are shared.
 
 Always pass `--root` and `--outbox`, and never run the installer to test a change.
 
