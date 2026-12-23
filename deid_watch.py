@@ -83,7 +83,8 @@ def name_column(h):
 REASON_WORDS = {'reason', 'reasons', 'rsn', 'remark', 'remarks', 'rmk'}
 CODE_HDR_WORDS = {'code', 'codes', 'cd', 'cds', 'carc', 'rarc'}
 DESC_WORDS = {'desc', 'descr', 'descrip', 'description', 'descriptions'}
-REASON_CODE = re.compile(r'^(?:(?:[A-Z]{2}[-:]?)?[A-Z]{0,2}[0-9]{1,3}|CO|PR|OA|PI|CR)$')   # CO-16, N290, MA130, CO, 97; not 94F
+# CO-16, N290, MA130, B13, CO, 97: a group code, a known letter prefix and 1 to 3 digits. Not 94F or F94 (ages).
+REASON_CODE = re.compile(r'^(?:(?:CO|PR|OA|PI|CR)[-:]?)?(?:MA|[ABDMNPWY])?[0-9]{1,3}$|^(?:CO|PR|OA|PI|CR)$')
 AMOUNT_HDR = re.compile(r'amt|amount|billed|allowed|alwd|aprv|paid|pay|charge|price|fee|total|balance|bal|units?\b|qty|'
                         r'days|count|rvu|rate|adj|copay|coins|deduct', re.I)
 MONEY = re.compile(r'^-?\(?\$?[0-9,]*\.[0-9]{1,2}\)?$')
@@ -129,14 +130,24 @@ HEADER_TERMS = set('amt amount amounts date dates dt dos name names payer payers
                    'claim insurance ins patient pt charge charges payment payments adjustment adjustments price fee tran '
                    'reason remark remarks first last middle city state zip service svc procedure procedures visits'.split())
 # A Last, First shape is a header only when every word in it is a header word (Last, First; City, State Zip)
-COMMA_WORDS = HEADER_TERMS | set('primary secondary tertiary st suffix gender sex mi other'.split())
-COMMA_SHAPE = re.compile("[^\\W\\d_][\\w'\u2019.-]*(?: +[\\w'\u2019.-]+)* *, *[^\\W\\d_][\\w.'\u2019 -]*")
-DOTTED_DATE = re.compile(r'\b[0-9]{1,2}\.[0-9]{1,2}\.(?:[0-9]{4}|[0-9]{2})\b')
+# A header with a comma or semicolon is a header only when every word in it is a header word, in a to z
+# (Last, First, MI; City, State, Zip; Charges, Total; Date, Posted).
+COMMA_WORDS = HEADER_TERMS | set('primary secondary tertiary st suffix gender sex mi initial other total posted post '
+                                 'address addr description'.split())
+MONTH = r'(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|' \
+        r'nov(?:ember)?|dec(?:ember)?)\.?'
+# a date in any written shape, beyond the cell patterns: a month word beside a digit (14mar1962, mar-14-1962,
+# 14th march 1962) or three groups of digits with any separator (3 14 1962, 1962.03.14)
+# a house number, one to four words and a street word, short forms included (12 Elm St), or a PO box
+HEADER_STREET = re.compile(r'\b[0-9]{1,6}[a-z]?(?: +[a-z0-9.\'-]+){1,4}? +(?:st|ave|rd|dr|ln|ct|blvd|way|pl|cir|ter|hwy|pkwy|'
+                           r'street|avenue|road|drive|lane|court|place)\b|\bp\.? ?o\.? box +[0-9]+')
+HEADER_DATES = re.compile(r'(?<![a-z])' + MONTH + r'[^a-z0-9]*[0-9]|[0-9](?:st|nd|rd|th)?[^a-z0-9]*' + MONTH +
+                          r'(?![a-z])|(?<![0-9])[0-9]{1,4}[^a-z0-9]+[0-9]{1,2}[^a-z0-9]+[0-9]{2,4}(?![0-9])')
 
 
 def header_faults(rh, every):
-    """How many raw headers read as a cell of a patient's line: a date, five or more digits, a Last, First shape with
-    a word that isn't a header word, an email, phone, SSN, link or IP shape, or a value that turns up again in its own
+    """How many raw headers read as a cell of a patient's line: a date, five or more digits, a comma or semicolon
+    with a word that isn't a header word or isn't in a to z, an email, phone, SSN, link or IP shape, or a value that turns up again in its own
     column below (a header printed again on a later page doesn't count). A header row that names no column at all
     counts as one. Written apart from the de-identifier's own test, so a fault there can't hide one here."""
     raw = [h.strip().lower() for h in rh]
@@ -146,8 +157,10 @@ def header_faults(rh, every):
         return all((r[i] if i < len(r) else '') in (('',) if blank[i] else (raw[i], names[i])) for i in range(len(raw)))
     body = [r for r in ([c[0].strip().lower() for c in row] for row in every) if not reprint(r)]
     n = sum(1 for i, h in enumerate(names) if h and not blank[i] and (
-        re.search(r'[0-9]{5}', h) or DOTTED_DATE.search(h) or any(p.search(h) for p in PATTERNS.values())
-        or (COMMA_SHAPE.fullmatch(h) and any(w not in COMMA_WORDS for w in header_words(rh[i])))
+        re.search(r'[0-9]{5}', h) or HEADER_DATES.search(h) or HEADER_STREET.search(h)
+        or any(p.search(h) for p in PATTERNS.values())
+        or (re.search('[,;]', h) and (re.search(r'[^\W\d_]', re.sub('[a-z]', '', h))
+                                      or any(w not in COMMA_WORDS for w in header_words(rh[i]))))
         or any(i < len(r) and r[i] == h for r in body)))
     named = any(set(header_words(rh[i])) & HEADER_TERMS for i in range(len(rh)) if names[i] and not blank[i])
     return n + (0 if named else 1)
@@ -476,8 +489,9 @@ def process(p, f, seed=None, visit_map=None, linked=0):
         key = next(v for k, v in files.items() if k.endswith('-visit-code-key.csv'))
         passed, lines = leak_check(f.name, data, deid, rec, seed, visit_map)
         err = None
-    except di.NoHeaderRow as e:     # its text is fixed and quotes no cell
-        passed, lines, err = False, ['FAIL  headers: %s' % di.NO_HEADER], e
+    except di.NoHeaderRow as e:     # one of two fixed texts, which quote no cell
+        msg = di.NO_HEADER if str(e) == di.NO_HEADER else di.NO_HEADER_FOUND
+        passed, lines, err = False, ['FAIL  headers: %s' % msg], e
     except Exception as e:          # never print the exception text: a parser error can quote a cell
         passed, lines, err = False, ['FAIL  the de-identifier or the leak check stopped (%s)' % type(e).__name__], e
     months = period_months(stem)

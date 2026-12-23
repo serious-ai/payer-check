@@ -100,7 +100,9 @@ CODES_ONLY = 'reason or remark codes, other words removed'
 FLAG_VALUES = W('yes no y n true false open closed')        # a column of these alone holds nothing about the patient
 FLAG = 'a yes or no flag'
 # a claim adjustment or remark code: CO-16, PR 1, OA23, N290, MA130, M15, B7, a bare group code (CO) or number (97)
-CODE_TOKEN = re.compile(r'^(?:(?:CO|PR|OA|PI|CR)(?:[-: ]?[A-Z]{0,2}[0-9]{1,3})?|[A-Z]{0,2}[0-9]{1,3})$')   # no 94F
+# CO-16, PR 1, N290, MA130, B13: a group code, a known prefix (A B D M N P W Y MA) and 1 to 3 digits. Not 94F or F94.
+CODE_TOKEN = re.compile(r'^(?:(?:CO|PR|OA|PI|CR)(?:[-: ]?(?:MA|[ABDMNPWY])?[0-9]{1,3})?|(?:MA|[ABDMNPWY])?[0-9]{1,3})$')
+CODE_MARKS = '.:()[]*-'                                        # CO-16* and CO- 16 keep their codes
 DESCRIBES = W('desc descr descrip description descriptions')
 CODE_WORDS = W('cpt hcpcs proc procedure icd dx diagnosis diag drg ndc rev revenue mod modifier modifiers carc rarc sv it '
                'item service svc code codes tos pos')
@@ -418,6 +420,7 @@ class NoHeaderRow(ValueError):
     """The row taken as the column headers reads as a line of data. Its message quotes no cell."""
 
 
+NO_HEADER_FOUND = "couldn't find the row of column headers in the first 30 rows"
 NO_HEADER = ("the first full row doesn't read as column names (it holds a date, a long number, a name or a value "
              "repeated below it, or no word such as Date, Amt, Payer or Code). If the file has no header row, add a row "
              "of column names above the first line and run it again")
@@ -430,9 +433,20 @@ HEADER_WORDS = W('amt amount amounts date dates dt dos name nm payer payers payo
                  'chg allowed alwd aprv adj ded copay coins dob ssn phone address city zip email sex gender age')
 PERSONAL = re.compile(r'[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}|(?:^|[^0-9])[0-9]{3}-[0-9]{2}-[0-9]{4}(?![0-9])'
                       r'|(?:\([0-9]{3}\) ?|(?:^|[^0-9])[0-9]{3}[-. ])[0-9]{3}[-. ][0-9]{4}(?![0-9])')
-COMMA_NAME = re.compile("^[%s][%s0-9'\u2019.-]*(?: +[%s0-9'\u2019.-]+)* *, *[%s][%s0-9.'\u2019 -]*$" % ((LETTERS,) * 5))
 NAME_PARTS = W('primary secondary tertiary state st suffix gender sex seq sequence other')   # Payer Name, Primary
-HEADER_DATE = re.compile(DATES_IN_TEXT + r'|\b[0-9]{1,2}\.[0-9]{1,2}\.(?:[0-9]{4}|[0-9]{2})\b', A | re.I)
+HEADER_STREET = re.compile(STREET, A | re.I)                # a street address or PO box, short street words too
+OTHER_LETTER = re.compile('[%s]' % LETTERS)                 # after a to z are taken out: a word in another alphabet
+# A date in any written shape: the page's text dates, a month word beside a digit with any or no punctuation between
+# (14MAR1962, 14/Mar/1962, Mar-14-1962, 14th March 1962), or three groups of digits (3 14 1962, 1962.03.14, 3.14.26).
+HEADER_DATE = re.compile(DATES_IN_TEXT + r'|(?<![A-Za-z])' + MON + r'[^A-Za-z0-9]*[0-9]'
+                         r'|[0-9](?:st|nd|rd|th)?[^A-Za-z0-9]*' + MON + r'(?![a-z])'
+                         r'|(?<![0-9])[0-9]{1,4}[^A-Za-z0-9]+[0-9]{1,2}[^A-Za-z0-9]+[0-9]{2,4}(?![0-9])', A | re.I)
+
+
+def odd_words(v):
+    """True when a header cell holds a word no header rule knows, or a word outside a to z."""
+    return bool(OTHER_LETTER.search(re.sub('[A-Za-z]', '', v))) or any(
+        classify(w)[1] == 'not recognized' and w not in NAME_PARTS for w in tokens(v) if not w.isdigit())
 
 
 def trimmed(row):
@@ -444,8 +458,8 @@ def trimmed(row):
 
 def data_like(rows, h):
     """True when the row taken as the column headers reads as a patient's line: a cell holding a date in any written
-    shape, five or more digits in a row, an email, phone or Social Security number shape, or a Last, First shape with
-    a word no header rule knows (Last, First and City, State Zip are headers; Day, Priya is not); a
+    shape, five or more digits in a row, an email, phone, Social Security number or street address shape, or a comma or semicolon
+    with a word no header rule knows (Last, First and City, State Zip are headers; Day, Priya is not); a
     cell whose value turns up again in its own column below (a header repeated on each page doesn't count); or no
     cell holding a word that names a column (HEADER_WORDS)."""
     head = trimmed(rows[h])
@@ -455,8 +469,8 @@ def data_like(rows, h):
         if not v:
             continue
         if (parse_date((v, None)) is not None or HEADER_DATE.search(v) or re.search('[0-9]{5}', v) or PERSONAL.search(v)
-                or (COMMA_NAME.match(v) and any(classify(w)[1] == 'not recognized' and w not in NAME_PARTS
-                                                for w in tokens(v) if not w.isdigit()))
+                or HEADER_STREET.search(v)
+                or (re.search('[,;]', v) and odd_words(v))
                 or any(i < len(r) and r[i][0].strip() == v for r in below)):
             return True
         if set(tokens(v)) & HEADER_WORDS:
@@ -474,7 +488,7 @@ def find_header(rows):
             if data_like(rows, i):
                 raise NoHeaderRow(NO_HEADER)
             return i
-    raise ValueError("couldn't find the row of column headers in the first 30 rows")
+    raise NoHeaderRow(NO_HEADER_FOUND)
 
 
 def names_only(header):
@@ -523,11 +537,11 @@ def codes_only(text, counts):
     note or a name beside it goes). When anything was removed from a cell, its bare numbers go too (CO-16 DOB 3 14 62
     keeps CO-16), since beside typed text a number can be a date, an age or part of an account number."""
     pieces = [p for p in re.split(r'[ \t\r\n,;/|]+', text) if p]
-    keep = [p for p in pieces if CODE_TOKEN.match(p.strip('.:()[]').upper())]
+    keep = [p for p in pieces if CODE_TOKEN.match(p.strip(CODE_MARKS).upper())]
     if len(keep) < len(pieces):                 # typed text was there, so a bare number may be a date, age or account
         keep = [p for p in keep if re.search(r'[A-Z]', p.upper())]
         counts['non-code words in a code column'] = counts.get('non-code words in a code column', 0) + len(pieces) - len(keep)
-    return ' '.join(p.strip('.:()[]').upper() for p in keep)
+    return ' '.join(p.strip(CODE_MARKS).upper() for p in keep)
 
 
 def safe_label(stem):

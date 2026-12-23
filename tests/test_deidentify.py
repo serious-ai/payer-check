@@ -686,8 +686,8 @@ def denial_file():
     yes or no column. Sample data."""
     lines = ['Enc#,DOS,Payer Name,CPT,Billed Amt,Rsn Cds/Remarks,Rsn Cds/Remarks Desc,Still open?,Tran Cd']
     codes = ['CO-16 N290', 'PR1, MA130', 'co-97 per Zorvia Quellwright 805-555-0101', 'CO 45/N479', '', 'OA23 (see note)',
-             'CO-16 DOB 3 14 62', 'CO-45 pt is 94 yo', 'CO-45 pt 94F']
-    flags = ['Yes', 'No', 'yes', 'N', '', 'NO', 'y', 'n', 'Y']
+             'CO-16 DOB 3 14 62', 'CO-45 pt is 94 yo', 'CO-45 pt 94F', 'CO-45 F94 pt', 'CO-16*', 'CO- 16']
+    flags = ['Yes', 'No', 'yes', 'N', '', 'NO', 'y', 'n', 'Y', 'N', 'Yes', 'No']
     for n in range(len(codes)):
         lines.append('%d,03/%02d/2026,SAMPLE PLAN A,99214,165.00,"%s",Claim lacks information,%s,X%d'
                      % (8700 + n, n + 1, codes[n], flags[n], n))
@@ -704,8 +704,8 @@ def test_reason_codes_stay_as_codes_only_and_a_yes_no_column_stays():
     col = lambda h: [r[head.index(h)] for r in out[1:]]
     # a bare number beside typed words could be a birth date or an age, so it goes with the words
     assert sorted(col('Rsn Cds/Remarks')) == sorted(['CO-16 N290', 'PR1 MA130', 'CO-97', 'CO 45 N479', '', 'OA23',
-                                                     'CO-16', 'CO-45', 'CO-45'])
-    assert sorted(col('Still open?')) == sorted(['Yes', 'No', 'yes', 'N', '', 'NO', 'y', 'n', 'Y'])
+                                                     'CO-16', 'CO-45', 'CO-45', 'CO-45', 'CO-16', 'CO 16'])
+    assert sorted(col('Still open?')) == sorted(['Yes', 'No', 'yes', 'N', '', 'NO', 'y', 'n', 'Y', 'N', 'Yes', 'No'])
     text = pick(f, '-deidentified.csv')
     assert 'Zorvia' not in text and 'Quellwright' not in text and '805' not in text and 'note' not in text
     assert not any(re.search(r'\b(3|14|62|94)', v) for v in col('Rsn Cds/Remarks'))     # 94F is an age, not a code
@@ -1263,6 +1263,24 @@ NO_HEADER_CASES = {     # each line but the last two holds a word that names a c
     'a year-first date': 'Quorvel Priya,X1,2026/03/14,Insurance claim,Sample Plan B,Pending',
     'a date after a word': 'Quorvel Priya,X1,DOB 3/14/62,Insurance claim,Sample Plan B,Pending',
     'a dotted date': 'Quorvel Priya,X1,3.14.2026,Insurance claim,Sample Plan B,Pending',
+    'a comma before a suffix': '"Quorvel, Jr., Priya",X1,Jan,Insurance claim,Sample Plan B,Pending',
+    'a suffix at the end': '"Quorvel, Priya, Jr",X1,Jan,Insurance claim,Sample Plan B,Pending',
+    'a nickname': '"Quorvel, Priya (Pri)",X1,Jan,Insurance claim,Sample Plan B,Pending',
+    'a quoted nickname': '"Quorvel, Priya ""Pri""",X1,Jan,Insurance claim,Sample Plan B,Pending',
+    'a semicolon': 'Quorvel; Priya,X1,Jan,Insurance claim,Sample Plan B,Pending',
+    'a backtick apostrophe': '"O`Quorvel, Priya",X1,Jan,Insurance claim,Sample Plan B,Pending',
+    'a no-break space': '"Quorvel,\u00a0Priya",X1,Jan,Insurance claim,Sample Plan B,Pending',
+    'another alphabet': '"\u738b, \u5c0f\u660e",X1,Jan,Insurance claim,Sample Plan B,Pending',
+    'a date run together': 'Quorvel Priya,X1,14MAR1962,Insurance claim,Sample Plan B,Pending',
+    'a short date run together': 'Quorvel Priya,X1,14Mar62,Insurance claim,Sample Plan B,Pending',
+    'a date with slashes and a month': 'Quorvel Priya,X1,14/Mar/1962,Insurance claim,Sample Plan B,Pending',
+    'a date with dots and a month': 'Quorvel Priya,X1,14.Mar.1962,Insurance claim,Sample Plan B,Pending',
+    'a month-first date with dashes': 'Quorvel Priya,X1,Mar-14-1962,Insurance claim,Sample Plan B,Pending',
+    'an ordinal date': 'Quorvel Priya,X1,14th March 1962,Insurance claim,Sample Plan B,Pending',
+    'a year-first dotted date': 'Quorvel Priya,X1,1962.03.14,Insurance claim,Sample Plan B,Pending',
+    'a date with spaces': 'Quorvel Priya,X1,3 14 1962,Insurance claim,Sample Plan B,Pending',
+    'a street address': 'Quorvel Priya,X1,12 Elm St,Insurance claim,Sample Plan B,Pending',
+    'a PO box': 'Quorvel Priya,X1,PO Box 44,Insurance claim,Sample Plan B,Pending',
     'no word that names a column': 'Quorvel Priya,Office visit,Sample Plan B,Dr Vale,Paid,Quenna',
     'under a title line': None,
 }
@@ -1288,17 +1306,24 @@ TRUE_HEADS = {'last first': 'Enc#,DOS,Patient Name (Last, First),CPT,Payer Name,
               'underscores': 'encounter_id,date_of_service,patient_name,cpt_code,payer_name,paid_amount',
               'capitals': 'CLAIM_ID,SERVICE_DATE,PATIENT_NAME,CPT_CODE,PAYER_NAME,PAID_AMOUNT',
               'camel case': 'EncounterId,DateOfService,PatientName,CptCode,PayerName,PaidAmount',
-              'numbered': 'Enc#,DOS,Last Name,CPT (1),Payer Name,Pay Amt'}
+              'numbered': 'Enc#,DOS,Last Name,CPT (1),Payer Name,Pay Amt',
+              'commas': 'Enc#,"Date, Posted","Last, First, MI",CPT,"City, State, Zip","Charges, Total"',
+              'address': 'Enc#,DOS,"Address, City",CPT,Payer Name,Pay Amt',
+              'billing system': 'Enc#,DOS,Payer Name,CPT,Tran Status,Billed Amt,Unit Price,Aprv Amt,Pay Amt,Pat Amt,'
+                                'Alwd Amt,Ded Amt,Diag 1,Diag 2,Place Of Serv,Proc Dt,Create Dt,Enc Rendering,Lst Bill Dt,'
+                                'Still open?,CPT Description,Track Desc,Tran Cd,Rsn Cds/Remarks,Tran Dt,Source,Sv It Desc,'
+                                'Fin Class,Enc Referring'}
 
 
 @pytest.mark.parametrize('case', ['repeated', 'repeated, trailing blank', 'repeated, numbered'] + list(TRUE_HEADS))
 def test_true_header_rows_still_pass(case):
     head = TRUE_HEADS.get(case, TRUE_HEADS['numbered'] if 'numbered' in case else 'Enc#,DOS,Last Name,CPT,Payer Name,Pay Amt')
     lines = [head]
+    width = len(next(csv.reader([head])))
     for n in range(12):
         if n == 6 and case.startswith('repeated'):
             lines.append(head + (',' if 'trailing' in case else ''))    # the header printed again on page two
-        lines.append('%d,03/%02d/2026,"Samplemer, Quenna",99214,SAMPLE PLAN A,82.00' % (5100 + n, n + 1))
+        lines.append('%d,03/%02d/2026,"Samplemer, Quenna",99214,SAMPLE PLAN A,82.00' % (5100 + n, n + 1) + ',' * (width - 6))
     f = di.run('report.csv', ('\n'.join(lines) + '\n').encode(), None, 7)
     rec = pick(f, '-deid-record.txt')
     assert 'Samplemer' not in rec and 'Quenna' not in rec
@@ -1313,3 +1338,19 @@ def test_page_stops_on_a_file_with_no_header_row_like_the_script(browser, case):
                         [base64.b64encode(no_header_file(case)).decode()])
     ctx.close()
     assert msg == di.NO_HEADER
+
+
+@pytest.mark.parametrize('case', list(TRUE_HEADS))
+def test_page_matches_script_on_true_header_rows(browser, case):
+    head = TRUE_HEADS[case]
+    width = len(next(csv.reader([head])))
+    lines = [head] + ['%d,03/%02d/2026,"Samplemer, Quenna",99214,SAMPLE PLAN A,82.00' % (5100 + n, n + 1) + ',' * (width - 6)
+                      for n in range(12)]
+    data = ('\n'.join(lines) + '\n').encode()
+    py = di.run('report.csv', data, {}, 42)
+    ctx, page, log = open_page(browser, PAGE.as_uri())
+    js = page.evaluate("""async ([b64]) => {
+        const u8 = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+        return (await window.deidentify.run('report.csv', u8, {}, 42)).files; }""", [base64.b64encode(data).decode()])
+    ctx.close()
+    assert js == py

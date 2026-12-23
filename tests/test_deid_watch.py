@@ -8,7 +8,7 @@
    keys-for-practice and the raw file is deleted; a failing file releases nothing and moves to quarantine.
 3. Nothing that leaves PHI-Work (outbox files, notifications aside) carries a raw value or the raw file name.
 """
-import csv, io, os, re, sys, time
+import csv, io, os, re, subprocess, sys, time
 from pathlib import Path
 
 import pytest
@@ -152,7 +152,7 @@ def test_an_unreadable_file_is_blocked_without_quoting_it(box):
     (res,) = dw.run_once(box, seed=3)
     assert res[0] is False
     text = next(box['outbox'].iterdir()).read_text()
-    assert '4410037' not in text and 'stopped' in text
+    assert '4410037' not in text and "couldn't find the row of column headers" in text   # a fixed text, in plain words
 
 
 def test_two_files_in_one_run_keep_both_keys(box):
@@ -627,10 +627,11 @@ def _header_case_files():
     return td
 
 
-@pytest.mark.parametrize('case', ['a date', 'a long number', 'a value repeated below', 'a Last, First name', 'a phone number',
-                                  'a two-word last name', 'a suffix', 'a curly apostrophe', 'a surname that is a header word',
-                                  'a day-month date', 'a written-out date', 'a year-first date', 'a date after a word',
-                                  'a dotted date', 'no word that names a column'])
+sys.path.insert(0, str(ROOT / 'tests'))
+from test_deidentify import NO_HEADER_CASES, TRUE_HEADS  # noqa: E402
+
+
+@pytest.mark.parametrize('case', [c for c in NO_HEADER_CASES if c != 'under a title line'])
 def test_the_leak_check_alone_stops_each_headerless_shape(case, monkeypatch):
     td = _header_case_files()
     monkeypatch.setattr(di, 'data_like', lambda rows, h: False)       # the de-identifier's own test switched off
@@ -642,30 +643,31 @@ def test_the_leak_check_alone_stops_each_headerless_shape(case, monkeypatch):
     assert not re.search(r'Quorvel|Samplemer|Quenna|Priya|Price', lines[0])
 
 
-@pytest.mark.parametrize('case', ['bare last first', 'city state zip', 'underscores', 'capitals', 'camel case', 'numbered'])
+@pytest.mark.parametrize('case', list(TRUE_HEADS))
 def test_the_leak_check_passes_true_header_rows(case):
-    td = _header_case_files()
-    head = td.TRUE_HEADS[case]
+    head = TRUE_HEADS[case]
+    width = len(next(csv.reader([head])))
     lines = [head]
     for n in range(12):
         if n == 6:
             lines.append(head)                                        # the header printed again on page two
-        lines.append('%d,03/%02d/2026,SAMPLE PATIENT %02d,99214,SAMPLE PLAN A,82.00' % (5100 + n, n + 1, n))
+        lines.append('%d,03/%02d/2026,SAMPLE PATIENT %02d,99214,SAMPLE PLAN A,82.00' % (5100 + n, n + 1, n) + ',' * (width - 6))
     data = ('\n'.join(lines) + '\n').encode()
     f = di.run('x.csv', data, None, 7)
     rh, every = dw.raw_table('x.csv', data)
     assert dw.header_faults(rh, every) == 0, case
 
 
-def test_an_age_left_in_a_reason_code_column_is_caught(monkeypatch):
+@pytest.mark.parametrize('age', ['94F', 'F94'])
+def test_an_age_left_in_a_reason_code_column_is_caught(age, monkeypatch):
     lines = ['Enc#,DOS,Payer Name,CPT,Billed Amt,Rsn Cds/Remarks']
     for n in range(25):
-        lines.append('%d,03/%02d/2026,SAMPLE PLAN A,99214,165.00,CO-45 pt 94F' % (8700 + n, n % 28 + 1))
+        lines.append('%d,03/%02d/2026,SAMPLE PLAN A,99214,165.00,CO-45 pt %s' % (8700 + n, n % 28 + 1, age))
     data = ('\n'.join(lines) + '\n').encode()
     monkeypatch.setattr(di, 'CODE_TOKEN', re.compile(r'^(?:(?:CO|PR|OA|PI|CR)(?:[-: ]?[A-Z]{0,2}[0-9]{1,3}[A-Z]?)?|'
-                                                     r'[A-Z]{0,2}[0-9]{1,3}[A-Z]?)$'))   # the old shape, which kept 94F
+                                                     r'[A-Z]{0,2}[0-9]{1,3}[A-Z]?)$'))   # the old shape, which kept both
     deid = next(v for k, v in di.run('x.csv', data, None, 7).items() if k.endswith('-deidentified.csv'))
-    assert '94F' in deid
+    assert age in deid
     ok, lines = dw.leak_check('x.csv', data, deid)
     assert not ok and any('codes only' in l for l in failed(lines)), failed(lines)
 
@@ -695,3 +697,13 @@ def test_files_still_landing_wait_so_they_run_together(box):
     for p in box['outbox'].iterdir():
         if p.name.endswith('-leak-check.txt'):
             assert 'Visit codes: shared with 1 other file(s)' in p.read_text()
+
+
+def test_the_installer_self_test_passes(tmp_path):
+    """The --test steps of tools/install-deid-watch.sh, run as written (without launchd), release the sample copy."""
+    script = (ROOT / 'tools' / 'install-deid-watch.sh').read_text()
+    block = re.search(r'if \[ "\$\{1:-\}" = "--test" \]; then\n(.*?)\nfi\n', script, re.S).group(1)
+    env = dict(os.environ, APP=str(ROOT), SRC=str(ROOT), PY=sys.executable, TMPDIR=str(tmp_path))
+    r = subprocess.run(['bash', '-euo', 'pipefail', '-c', block], env=env, capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert 'Leak check: PASSED' in r.stdout and '-deidentified.csv' in r.stdout
