@@ -59,7 +59,7 @@ if [ "${1:-}" = "--test" ]; then
   mkdir -p "$T/root/inbox" "$T/outbox"
   echo "test" > "$T/root/ARMED"
   cp "$SRC/sample-data/deid/sample-cpt-payment-report.csv" "$T/root/inbox/sample-cpt-payment-report.csv"
-  touch -t 202601010000 "$T/root/inbox/sample-cpt-payment-report.csv"
+  touch -t 202601010000 "$T/root/inbox/sample-cpt-payment-report.csv" "$T/root/inbox"   # settled, and the inbox quiet
   "$PY" -I "$APP/deid_watch.py" run-once --root "$T/root" --outbox "$T/outbox"
   echo "--- outbox:"; ls "$T/outbox"
   echo "--- leak check:"; cat "$T/outbox/"*-leak-check.txt 2>/dev/null || cat "$T/outbox/"*-BLOCKED.txt

@@ -257,7 +257,10 @@ def test_payer_columns_stay_for_the_payer_check(header):
     ('Reason Code', 'keep'), ('Remark Codes', 'keep'), ('Denial Code', 'keep'), ('Reason Code 1', 'keep'),
     ('Primary Plan', 'keep'), ('Secondary Plan', 'keep'), ('Note Code', 'drop'), ('Comment Code', 'drop'),
     ('Claim Detail ID', 'code'), ('Provider Cmnt', 'drop'), ('Proc Descrip', 'drop'), ('Denial Rsn', 'drop'),
-    ('Service Summary', 'drop'), ('Provider Summary', 'drop'), ('Primary Care Plan', 'drop'), ('Reason Cd', 'drop'), ('Care Plan Name', 'drop'),
+    ('Service Summary', 'drop'), ('Provider Summary', 'drop'), ('Primary Care Plan', 'drop'), ('Reason Cd', 'keep'), ('Rsn Cds/Remarks', 'keep'), ('Adj Reason Cd', 'keep'),
+    ('Rsn Cds/Remarks Desc', 'drop'), ('Reason Code Description', 'drop'), ('Care Plan Name', 'drop'),
+    ('Claim Adjustment Reason Code', 'keep'), ('Claim Adj Reason Codes', 'keep'), ('Claim Reason Code', 'keep'),
+    ('Payment Reason Code', 'keep'), ('Adj Reason Cd Amt', 'drop'), ('Reason Code Patient Name', 'drop'),
     ('Primary Treatment Plan', 'drop')])
 def test_free_text_and_name_rules_come_before_provider_and_payer(header, action):
     assert di.classify(header)[0] == action
@@ -678,7 +681,57 @@ def second_file():
     return 'second.csv', ('\n'.join(lines) + '\n').encode()
 
 
-NEW_CASES = {'selfpay': (selfpay_file, {}), 'typed3': (lambda: typed_file(3), {}), 'typed30': (lambda: typed_file(30), {}),
+def denial_file():
+    """Made-up denial report rows in the shape of a practice management export: reason codes beside remark text, and a
+    yes or no column. Sample data."""
+    lines = ['Enc#,DOS,Payer Name,CPT,Billed Amt,Rsn Cds/Remarks,Rsn Cds/Remarks Desc,Still open?,Tran Cd']
+    codes = ['CO-16 N290', 'PR1, MA130', 'co-97 per Zorvia Quellwright 805-555-0101', 'CO 45/N479', '', 'OA23 (see note)',
+             'CO-16 DOB 3 14 62', 'CO-45 pt is 94 yo', 'CO-45 pt 94F', 'CO-45 F94 pt', 'CO-16*', 'CO- 16']
+    flags = ['Yes', 'No', 'yes', 'N', '', 'NO', 'y', 'n', 'Y', 'N', 'Yes', 'No']
+    for n in range(len(codes)):
+        lines.append('%d,03/%02d/2026,SAMPLE PLAN A,99214,165.00,"%s",Claim lacks information,%s,X%d'
+                     % (8700 + n, n + 1, codes[n], flags[n], n))
+    return 'denial report.csv', ('\n'.join(lines) + '\n').encode()
+
+
+def test_reason_codes_stay_as_codes_only_and_a_yes_no_column_stays():
+    name, data = denial_file()
+    f = di.run(name, data, None, 5)
+    out, rec = table(pick(f, '-deidentified.csv')), pick(f, '-deid-record.txt')
+    head = out[0]
+    assert 'Rsn Cds/Remarks' in head and 'Still open?' in head
+    assert 'Rsn Cds/Remarks Desc' not in head and 'Tran Cd' not in head
+    col = lambda h: [r[head.index(h)] for r in out[1:]]
+    # a bare number beside typed words could be a birth date or an age, so it goes with the words
+    assert sorted(col('Rsn Cds/Remarks')) == sorted(['CO-16 N290', 'PR1 MA130', 'CO-97', 'CO 45 N479', '', 'OA23',
+                                                     'CO-16', 'CO-45', 'CO-45', 'CO-45', 'CO-16', 'CO 16'])
+    assert sorted(col('Still open?')) == sorted(['Yes', 'No', 'yes', 'N', '', 'NO', 'y', 'n', 'Y', 'N', 'Yes', 'No'])
+    text = pick(f, '-deidentified.csv')
+    assert 'Zorvia' not in text and 'Quellwright' not in text and '805' not in text and 'note' not in text
+    assert not any(re.search(r'\b(3|14|62|94)', v) for v in col('Rsn Cds/Remarks'))     # 94F is an age, not a code
+    assert '- Rsn Cds/Remarks: kept (reason or remark codes, other words removed).' in rec
+    assert '- Still open?: kept (a yes or no flag).' in rec
+    assert 'non-code words in a code column' in rec
+
+
+def test_a_code_column_kept_by_hand_still_holds_codes_only():
+    name, data = denial_file()
+    f = di.run(name, data, {'Rsn Cds/Remarks': 'keep'}, 5)
+    out, rec = table(pick(f, '-deidentified.csv')), pick(f, '-deid-record.txt')
+    col = [r[out[0].index('Rsn Cds/Remarks')] for r in out[1:]]
+    assert 'CO-97' in col and not any(re.search(r'Zorvia|Quellwright|805|94', v) for v in col)
+    assert '- Rsn Cds/Remarks: kept (set by hand, reason or remark codes, other words removed).' in rec
+
+
+def test_a_column_with_anything_but_yes_or_no_still_drops():
+    data = b'Enc#,Pay Amt,Still open?\n' + b''.join(b'%d,10.00,%s\n' % (100 + n, v) for n, v in
+                                                     enumerate([b'Yes', b'No', b'Yes per Zorvia']))
+    out = table(pick(di.run('x.csv', data, None, 5), '-deidentified.csv'))
+    assert 'Still open?' not in out[0]
+
+
+NEW_CASES = {'denial': (denial_file, {}), 'denial-keep': (denial_file, {'Tran Cd': 'keep'}),
+             'denial-hand': (denial_file, {'Rsn Cds/Remarks': 'keep'}),'selfpay': (selfpay_file, {}), 'typed3': (lambda: typed_file(3), {}), 'typed30': (lambda: typed_file(30), {}),
              'letters': (letters_file, {'Notes': 'keep'}), 'footer': (footer_file, {}),
              'short': (lambda: short_file()[:2], {'Remark': 'keep', 'Payer Name': 'keep'}),
              'second': (second_file, {'Notes': 'keep', 'Emergency': 'keep'}),
@@ -1184,3 +1237,120 @@ def fallback_file():
     lines = ['Enc#,Patient Name,Enc Referring,Payer Name,Pay Amt'] + [
         '%d,%s,"%s","%s",10.00' % (8700 + n, p, c, c) for n, (p, c) in enumerate(rows)]
     return 'fallback.csv', ('\n'.join(lines) + '\n').encode()
+
+
+# A file with no header row: its first full row is a patient's line and must never become the column headers, since
+# the record and the copy print headers. Made-up rows only.
+def headerless(first, rows=12):
+    lines = [first] if first else []
+    for n in range(rows):
+        lines.append('"Samplemer%s, Quenna",A%05d,03/%02d/2026,Office visit,SAMPLE PLAN A,Paid' % ('xyzw'[n % 4], 80000 + n, n + 1))
+    return ('\n'.join(lines) + '\n').encode()
+
+
+NO_HEADER_CASES = {     # each line but the last two holds a word that names a column (claim), so only its own rule stops it
+    'a date': 'Quorvel Priya,X1,01/14/2026,Insurance claim,Sample Plan B,Pending',
+    'a long number': 'Quorvel Priya,A100200,Jan,Insurance claim,Sample Plan B,Pending',
+    'a value repeated below': 'Quorvel Priya,X1,Jan,Insurance claim,SAMPLE PLAN A,Paid',
+    'a Last, First name': '"Quorvel, Priya",X1,Jan,Insurance claim,Sample Plan B,Pending',
+    'a phone number': 'Quorvel Priya,805-555-0101,Jan,Insurance claim,Sample Plan B,Pending',
+    'a two-word last name': '"De La Quorvel, Priya",X1,Jan,Insurance claim,Sample Plan B,Pending',
+    'a suffix': '"Quorvel Jr., Priya",X1,Jan,Insurance claim,Sample Plan B,Pending',
+    'a curly apostrophe': '"O\u2019Quorvel, Priya",X1,Jan,Insurance claim,Sample Plan B,Pending',
+    'a surname that is a header word': '"Price, Priya",X1,Jan,Insurance claim,Sample Plan B,Pending',
+    'a day-month date': 'Quorvel Priya,X1,14-Mar-26,Insurance claim,Sample Plan B,Pending',
+    'a written-out date': 'Quorvel Priya,X1,"Mar 14, 2026",Insurance claim,Sample Plan B,Pending',
+    'a year-first date': 'Quorvel Priya,X1,2026/03/14,Insurance claim,Sample Plan B,Pending',
+    'a date after a word': 'Quorvel Priya,X1,DOB 3/14/62,Insurance claim,Sample Plan B,Pending',
+    'a dotted date': 'Quorvel Priya,X1,3.14.2026,Insurance claim,Sample Plan B,Pending',
+    'a comma before a suffix': '"Quorvel, Jr., Priya",X1,Jan,Insurance claim,Sample Plan B,Pending',
+    'a suffix at the end': '"Quorvel, Priya, Jr",X1,Jan,Insurance claim,Sample Plan B,Pending',
+    'a nickname': '"Quorvel, Priya (Pri)",X1,Jan,Insurance claim,Sample Plan B,Pending',
+    'a quoted nickname': '"Quorvel, Priya ""Pri""",X1,Jan,Insurance claim,Sample Plan B,Pending',
+    'a semicolon': 'Quorvel; Priya,X1,Jan,Insurance claim,Sample Plan B,Pending',
+    'a backtick apostrophe': '"O`Quorvel, Priya",X1,Jan,Insurance claim,Sample Plan B,Pending',
+    'a no-break space': '"Quorvel,\u00a0Priya",X1,Jan,Insurance claim,Sample Plan B,Pending',
+    'another alphabet': '"\u738b, \u5c0f\u660e",X1,Jan,Insurance claim,Sample Plan B,Pending',
+    'a date run together': 'Quorvel Priya,X1,14MAR1962,Insurance claim,Sample Plan B,Pending',
+    'a short date run together': 'Quorvel Priya,X1,14Mar62,Insurance claim,Sample Plan B,Pending',
+    'a date with slashes and a month': 'Quorvel Priya,X1,14/Mar/1962,Insurance claim,Sample Plan B,Pending',
+    'a date with dots and a month': 'Quorvel Priya,X1,14.Mar.1962,Insurance claim,Sample Plan B,Pending',
+    'a month-first date with dashes': 'Quorvel Priya,X1,Mar-14-1962,Insurance claim,Sample Plan B,Pending',
+    'an ordinal date': 'Quorvel Priya,X1,14th March 1962,Insurance claim,Sample Plan B,Pending',
+    'a year-first dotted date': 'Quorvel Priya,X1,1962.03.14,Insurance claim,Sample Plan B,Pending',
+    'a date with spaces': 'Quorvel Priya,X1,3 14 1962,Insurance claim,Sample Plan B,Pending',
+    'a street address': 'Quorvel Priya,X1,12 Elm St,Insurance claim,Sample Plan B,Pending',
+    'a PO box': 'Quorvel Priya,X1,PO Box 44,Insurance claim,Sample Plan B,Pending',
+    'no word that names a column': 'Quorvel Priya,Office visit,Sample Plan B,Dr Vale,Paid,Quenna',
+    'under a title line': None,
+}
+
+
+def no_header_file(case):
+    if case == 'under a title line':
+        return ('Sample Practice report\n').encode() + headerless(None)
+    return headerless(NO_HEADER_CASES[case])
+
+
+@pytest.mark.parametrize('case', list(NO_HEADER_CASES))
+def test_a_file_with_no_header_row_stops_without_quoting_a_cell(case):
+    with pytest.raises(di.NoHeaderRow) as e:
+        di.run('report.csv', no_header_file(case), None, 7)
+    assert str(e.value) == di.NO_HEADER
+    assert not re.search(r'Quorvel|Samplemer|Quenna|Priya|Price|[0-9]{2}', str(e.value))
+
+
+TRUE_HEADS = {'last first': 'Enc#,DOS,Patient Name (Last, First),CPT,Payer Name,Pay Amt',
+              'bare last first': 'Enc#,DOS,"Last, First",CPT,"Payer Name, Primary",Pay Amt',
+              'city state zip': 'Enc#,DOS,Last Name,CPT,Payer Name,"City, State Zip"',
+              'underscores': 'encounter_id,date_of_service,patient_name,cpt_code,payer_name,paid_amount',
+              'capitals': 'CLAIM_ID,SERVICE_DATE,PATIENT_NAME,CPT_CODE,PAYER_NAME,PAID_AMOUNT',
+              'camel case': 'EncounterId,DateOfService,PatientName,CptCode,PayerName,PaidAmount',
+              'numbered': 'Enc#,DOS,Last Name,CPT (1),Payer Name,Pay Amt',
+              'commas': 'Enc#,"Date, Posted","Last, First, MI",CPT,"City, State, Zip","Charges, Total"',
+              'address': 'Enc#,DOS,"Address, City",CPT,Payer Name,Pay Amt',
+              'billing system': 'Enc#,DOS,Payer Name,CPT,Tran Status,Billed Amt,Unit Price,Aprv Amt,Pay Amt,Pat Amt,'
+                                'Alwd Amt,Ded Amt,Diag 1,Diag 2,Place Of Serv,Proc Dt,Create Dt,Enc Rendering,Lst Bill Dt,'
+                                'Still open?,CPT Description,Track Desc,Tran Cd,Rsn Cds/Remarks,Tran Dt,Source,Sv It Desc,'
+                                'Fin Class,Enc Referring'}
+
+
+@pytest.mark.parametrize('case', ['repeated', 'repeated, trailing blank', 'repeated, numbered'] + list(TRUE_HEADS))
+def test_true_header_rows_still_pass(case):
+    head = TRUE_HEADS.get(case, TRUE_HEADS['numbered'] if 'numbered' in case else 'Enc#,DOS,Last Name,CPT,Payer Name,Pay Amt')
+    lines = [head]
+    width = len(next(csv.reader([head])))
+    for n in range(12):
+        if n == 6 and case.startswith('repeated'):
+            lines.append(head + (',' if 'trailing' in case else ''))    # the header printed again on page two
+        lines.append('%d,03/%02d/2026,"Samplemer, Quenna",99214,SAMPLE PLAN A,82.00' % (5100 + n, n + 1) + ',' * (width - 6))
+    f = di.run('report.csv', ('\n'.join(lines) + '\n').encode(), None, 7)
+    rec = pick(f, '-deid-record.txt')
+    assert 'Samplemer' not in rec and 'Quenna' not in rec
+
+
+@pytest.mark.parametrize('case', list(NO_HEADER_CASES))
+def test_page_stops_on_a_file_with_no_header_row_like_the_script(browser, case):
+    ctx, page, log = open_page(browser, PAGE.as_uri())
+    msg = page.evaluate("""async ([b64]) => {
+        const u8 = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+        try { await window.deidentify.run('report.csv', u8, {}, 42); return 'ran'; } catch (e) { return e.message; } }""",
+                        [base64.b64encode(no_header_file(case)).decode()])
+    ctx.close()
+    assert msg == di.NO_HEADER
+
+
+@pytest.mark.parametrize('case', list(TRUE_HEADS))
+def test_page_matches_script_on_true_header_rows(browser, case):
+    head = TRUE_HEADS[case]
+    width = len(next(csv.reader([head])))
+    lines = [head] + ['%d,03/%02d/2026,"Samplemer, Quenna",99214,SAMPLE PLAN A,82.00' % (5100 + n, n + 1) + ',' * (width - 6)
+                      for n in range(12)]
+    data = ('\n'.join(lines) + '\n').encode()
+    py = di.run('report.csv', data, {}, 42)
+    ctx, page, log = open_page(browser, PAGE.as_uri())
+    js = page.evaluate("""async ([b64]) => {
+        const u8 = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+        return (await window.deidentify.run('report.csv', u8, {}, 42)).files; }""", [base64.b64encode(data).decode()])
+    ctx.close()
+    assert js == py

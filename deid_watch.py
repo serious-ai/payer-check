@@ -19,6 +19,13 @@ What leaves ~/PHI-Work: the de-identified copy, its record, and a leak-check rep
 headers only, never a cell value. Output files are named by run time and words from a fixed list, so a raw file
 name can't carry a patient name into the outbox, and the leak check confirms the copy and record are the same
 whatever the file and its first sheet are called.
+
+Files that land together are linked: when two or more files in one run lead with the same visit or claim number
+header (Enc#, say; never MRN, account or member numbers), that column gets one set of random codes across them, so a
+denial report and a payment report can be matched visit by visit. The shared codes come from the system's random
+source, not from the visit numbers, each file's key holds its own rows and stays in keys-for-practice, and each record
+and leak-check report says the codes are shared. A run waits until the inbox has been quiet for SETTLE_SECONDS, so
+files moved in together run together. Drop one practice's files at a time, and a file alone for codes of its own.
 """
 import argparse, csv, hashlib, io, os, re, secrets, shutil, subprocess, sys, time, unicodedata, zipfile
 from datetime import datetime
@@ -28,7 +35,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import deidentify as di  # noqa: E402
 
-WATCH_VERSION = '0.3.0'
+WATCH_VERSION = '0.4.0'
 SETTLE_SECONDS = 20                 # a file must sit unchanged this long (a download still in progress is skipped)
 PARTIAL = re.compile(r'\.(crdownload|download|part|partial|tmp)$|^~\$|^\.', re.I)
 OK_EXT = re.compile(r'\.(csv|xlsx|txt)$', re.I)
@@ -73,6 +80,11 @@ def name_column(h):
     ws = set(header_words(h))
     return bool(ws) and 'employer' not in ws and bool((ws & NAME_WORDS and ws & (PERSON_WORDS | {'name'}))
                                                       or ws <= BARE_WORDS)
+REASON_WORDS = {'reason', 'reasons', 'rsn', 'remark', 'remarks', 'rmk'}
+CODE_HDR_WORDS = {'code', 'codes', 'cd', 'cds', 'carc', 'rarc'}
+DESC_WORDS = {'desc', 'descr', 'descrip', 'description', 'descriptions'}
+# CO-16, N290, MA130, B13, CO, 97: a group code, a known letter prefix and 1 to 3 digits. Not 94F or F94 (ages).
+REASON_CODE = re.compile(r'^(?:(?:CO|PR|OA|PI|CR)[-:]?)?(?:MA|[ABDMNPWY])?[0-9]{1,3}$|^(?:CO|PR|OA|PI|CR)$')
 AMOUNT_HDR = re.compile(r'amt|amount|billed|allowed|alwd|aprv|paid|pay|charge|price|fee|total|balance|bal|units?\b|qty|'
                         r'days|count|rvu|rate|adj|copay|coins|deduct', re.I)
 MONEY = re.compile(r'^-?\(?\$?[0-9,]*\.[0-9]{1,2}\)?$')
@@ -112,6 +124,48 @@ def table_of(rows):
     return headers, body
 
 
+# Words that name a column, written apart from the de-identifier's own list. A raw header row holds at least one.
+HEADER_TERMS = set('amt amount amounts date dates dt dos name names payer payers payor cpt code codes cd cds desc id num '
+                   'number nbr no enc encounter acct account type status bal balance units unit dx diag pos provider '
+                   'claim insurance ins patient pt charge charges payment payments adjustment adjustments price fee tran '
+                   'reason remark remarks first last middle city state zip service svc procedure procedures visits'.split())
+# A Last, First shape is a header only when every word in it is a header word (Last, First; City, State Zip)
+# A header with a comma or semicolon is a header only when every word in it is a header word, in a to z
+# (Last, First, MI; City, State, Zip; Charges, Total; Date, Posted).
+COMMA_WORDS = HEADER_TERMS | set('primary secondary tertiary st suffix gender sex mi initial other total posted post '
+                                 'address addr description'.split())
+MONTH = r'(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|' \
+        r'nov(?:ember)?|dec(?:ember)?)\.?'
+# a date in any written shape, beyond the cell patterns: a month word beside a digit (14mar1962, mar-14-1962,
+# 14th march 1962) or three groups of digits with any separator (3 14 1962, 1962.03.14)
+# a house number, one to four words and a street word, short forms included (12 Elm St), or a PO box
+HEADER_STREET = re.compile(r'\b[0-9]{1,6}[a-z]?(?: +[a-z0-9.\'-]+){1,4}? +(?:st|ave|rd|dr|ln|ct|blvd|way|pl|cir|ter|hwy|pkwy|'
+                           r'street|avenue|road|drive|lane|court|place)\b|\bp\.? ?o\.? box +[0-9]+')
+HEADER_DATES = re.compile(r'(?<![a-z])' + MONTH + r'[^a-z0-9]*[0-9]|[0-9](?:st|nd|rd|th)?[^a-z0-9]*' + MONTH +
+                          r'(?![a-z])|(?<![0-9])[0-9]{1,4}[^a-z0-9]+[0-9]{1,2}[^a-z0-9]+[0-9]{2,4}(?![0-9])')
+
+
+def header_faults(rh, every):
+    """How many raw headers read as a cell of a patient's line: a date, five or more digits, a comma or semicolon
+    with a word that isn't a header word or isn't in a to z, an email, phone, SSN, link or IP shape, or a value that turns up again in its own
+    column below (a header printed again on a later page doesn't count). A header row that names no column at all
+    counts as one. Written apart from the de-identifier's own test, so a fault there can't hide one here."""
+    raw = [h.strip().lower() for h in rh]
+    names = [re.sub(r' \([0-9]+\)$', '', h) for h in raw]          # a second Payer is Payer (2) in the table
+    blank = [bool(re.fullmatch(r'column [0-9]+', h)) for h in raw]
+    def reprint(r):
+        return all((r[i] if i < len(r) else '') in (('',) if blank[i] else (raw[i], names[i])) for i in range(len(raw)))
+    body = [r for r in ([c[0].strip().lower() for c in row] for row in every) if not reprint(r)]
+    n = sum(1 for i, h in enumerate(names) if h and not blank[i] and (
+        re.search(r'[0-9]{5}', h) or HEADER_DATES.search(h) or HEADER_STREET.search(h)
+        or any(p.search(h) for p in PATTERNS.values())
+        or (re.search('[,;]', h) and (re.search(r'[^\W\d_]', re.sub('[a-z]', '', h))
+                                      or any(w not in COMMA_WORDS for w in header_words(rh[i]))))
+        or any(i < len(r) and r[i] == h for r in body)))
+    named = any(set(header_words(rh[i])) & HEADER_TERMS for i in range(len(rh)) if names[i] and not blank[i])
+    return n + (0 if named else 1)
+
+
 def neutral_sheet(data):
     """The same workbook with its first sheet renamed Sheet1."""
     src, buf = zipfile.ZipFile(io.BytesIO(data)), io.BytesIO()
@@ -124,10 +178,13 @@ def neutral_sheet(data):
     return buf.getvalue()
 
 
-def leak_check(name, data, deid_csv, record=None, seed=None):
+def leak_check(name, data, deid_csv, record=None, seed=None, visit_map=None):
     """Returns (passed, report lines). Report lines hold counts and column headers only. With the record and the
     seed the copy was made with, it also checks that neither depends on the file name or holds the sheet name."""
     rh, every = raw_table(name, data)
+    n = header_faults(rh, every)
+    if n:                                               # stop before any header is quoted in the report
+        return False, ['FAIL (%d)  headers: the raw header row reads as a line of data, so nothing else was checked' % n]
     out = list(csv.reader(io.StringIO(deid_csv, newline='')))
     oh, orows = out[0], out[1:]
 
@@ -246,6 +303,18 @@ def leak_check(name, data, deid_csv, record=None, seed=None):
             cols.append(h)
     check('identifiers: no kept column looks like a list of account, encounter or member numbers', n, ', '.join(cols))
 
+    # 6b. a column of reason or remark codes holds code-shaped words and nothing else: no typed note, no name
+    n, cols = 0, []
+    for j, h in enumerate(oh):
+        ws = set(header_words(h))
+        if not (ws & REASON_WORDS and ws & CODE_HDR_WORDS) or ws & DESC_WORDS:
+            continue
+        bad = sum(1 for o in orows if j < len(o) and any(not REASON_CODE.match(w) for w in o[j].split()))
+        if bad:
+            n += bad
+            cols.append(h)
+    check('codes: a reason or remark code column holds codes only', n, ', '.join(cols))
+
     # 7. ages over 89
     n = 0
     for j, h in enumerate(oh):
@@ -336,13 +405,13 @@ def leak_check(name, data, deid_csv, record=None, seed=None):
 
     if record is not None:
         # 10. the copy and the record are the same whatever the raw file is called
-        neutral = di.run('export.xlsx' if data[:2] == b'PK' else 'export.csv', data, None, seed)
+        neutral = di.run('export.xlsx' if data[:2] == b'PK' else 'export.csv', data, None, seed, visit_map)
         same = (next(v for k, v in neutral.items() if k.endswith('-deidentified.csv')) == deid_csv and
                 next(v for k, v in neutral.items() if k.endswith('-deid-record.txt')) == record)
         check('file name: the copy and the record are the same whatever the raw file is called', 0 if same else 1)
         # 11. the same whatever the first sheet is called
         if data[:2] == b'PK':
-            other = di.run('export.xlsx', neutral_sheet(data), None, seed)
+            other = di.run('export.xlsx', neutral_sheet(data), None, seed, visit_map)
             same = (next(v for k, v in other.items() if k.endswith('-deidentified.csv')) == deid_csv and
                     next(v for k, v in other.items() if k.endswith('-deid-record.txt')) == record)
             check('sheet name: the copy and the record are the same whatever the first sheet is called', 0 if same else 1)
@@ -401,7 +470,7 @@ def atomic_write(path, text):
     os.replace(tmp, path)
 
 
-def process(p, f, seed=None):
+def process(p, f, seed=None, visit_map=None, linked=0):
     data = f.read_bytes()
     stem = re.sub(r'\.(csv|xlsx|txt)$', '', f.name, flags=re.I)
     run_id = datetime.now().strftime('%Y%m%d-%H%M%S')
@@ -414,12 +483,15 @@ def process(p, f, seed=None):
     tool_sha = hashlib.sha256((HERE / 'deidentify.py').read_bytes()).hexdigest()
     seed = secrets.randbits(32) if seed is None else seed      # the leak check re-runs with it under a neutral name
     try:
-        files = di.run(f.name, data, None, seed)
+        files = di.run(f.name, data, None, seed, visit_map)
         deid = next(v for k, v in files.items() if k.endswith('-deidentified.csv'))
         rec = next(v for k, v in files.items() if k.endswith('-deid-record.txt'))
         key = next(v for k, v in files.items() if k.endswith('-visit-code-key.csv'))
-        passed, lines = leak_check(f.name, data, deid, rec, seed)
+        passed, lines = leak_check(f.name, data, deid, rec, seed, visit_map)
         err = None
+    except di.NoHeaderRow as e:     # one of two fixed texts, which quote no cell
+        msg = di.NO_HEADER if str(e) == di.NO_HEADER else di.NO_HEADER_FOUND
+        passed, lines, err = False, ['FAIL  headers: %s' % msg], e
     except Exception as e:          # never print the exception text: a parser error can quote a cell
         passed, lines, err = False, ['FAIL  the de-identifier or the leak check stopped (%s)' % type(e).__name__], e
     months = period_months(stem)
@@ -428,6 +500,8 @@ def process(p, f, seed=None):
               'Tools: deid_watch %s, deidentify %s (sha256 %s)' % (WATCH_VERSION, di.VERSION, tool_sha[:16]),
               'Raw file sha256 (for the configuration record, not reversible): %s' % sha[:16],
               'Report period: %s months' % (months if months else 'unknown'),
+              'Visit codes: %s' % ('shared with %d other file(s) scrubbed in this run, so rows can be matched' % linked
+                                   if linked else 'this file only'),
               ''] + lines + ['', 'This report holds counts and column headers only, never a cell value.']
     text = '\n'.join(report) + '\n'
     if passed:
@@ -454,6 +528,10 @@ def process(p, f, seed=None):
     return passed, base
 
 
+VISIT_HEAD = set('enc encounter visit claim clm ticket invoice inv'.split())
+PATIENT_HEAD = set('mrn chart acct account member patient pt subscriber policy person guarantor'.split())
+
+
 def run_once(p, seed=None, settle=SETTLE_SECONDS):
     if not p['gate'].exists():
         waiting = sorted('%s|%d' % (f.name, f.stat().st_mtime) for f in p['inbox'].iterdir()
@@ -465,7 +543,9 @@ def run_once(p, seed=None, settle=SETTLE_SECONDS):
             notify('Not armed: no Readiness Notice on file, so the file was left untouched.')
         seen.write_text('\n'.join(waiting))
         return []
-    done = []
+    if time.time() - p['inbox'].stat().st_mtime < settle:
+        return []                                       # a file just landed: wait, so files moved in together run together
+    ready = []
     for f in sorted(p['inbox'].iterdir()):
         if not f.is_file() or PARTIAL.search(f.name):
             continue
@@ -474,7 +554,32 @@ def run_once(p, seed=None, settle=SETTLE_SECONDS):
             continue
         if time.time() - f.stat().st_mtime < settle:
             continue                                    # still downloading; launchd runs again
-        done.append(process(p, f, seed))
+        ready.append(f)
+    # Files that land together and share a visit column header get the same visit codes, so a denial report and a
+    # payment report from one practice can be matched line by line. The codes stay random, and each key stays here.
+    heads = {}
+    if len(ready) > 1:
+        for f in ready:
+            try:
+                heads[f] = di.visit_values(f.read_bytes())
+            except Exception:                           # an unreadable file is scrubbed alone, and blocked there
+                heads[f] = (None, [])
+    groups = {}
+    for f, (h, vals) in heads.items():
+        if h is not None:                               # Enc# and Enc # are one header
+            ws = set(header_words(h))
+            if ws & VISIT_HEAD and not ws & PATIENT_HEAD:   # a visit or claim number, never a patient-level one (MRN)
+                groups.setdefault(re.sub(r'[^a-z0-9]', '', h.lower()), []).append(f)
+    shared = {}
+    for h, fs in groups.items():
+        if len(fs) > 1:
+            vm = di.shared_visit_map([v for f in fs for v in heads[f][1]], seed)   # no seed: the system's random source
+            for f in fs:
+                shared[f] = (vm, len(fs) - 1)
+    done = []
+    for f in ready:
+        vm, linked = shared.get(f, (None, 0))
+        done.append(process(p, f, seed, vm, linked))
     return done
 
 
