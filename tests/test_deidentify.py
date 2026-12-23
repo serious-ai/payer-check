@@ -257,7 +257,8 @@ def test_payer_columns_stay_for_the_payer_check(header):
     ('Reason Code', 'keep'), ('Remark Codes', 'keep'), ('Denial Code', 'keep'), ('Reason Code 1', 'keep'),
     ('Primary Plan', 'keep'), ('Secondary Plan', 'keep'), ('Note Code', 'drop'), ('Comment Code', 'drop'),
     ('Claim Detail ID', 'code'), ('Provider Cmnt', 'drop'), ('Proc Descrip', 'drop'), ('Denial Rsn', 'drop'),
-    ('Service Summary', 'drop'), ('Provider Summary', 'drop'), ('Primary Care Plan', 'drop'), ('Reason Cd', 'drop'), ('Care Plan Name', 'drop'),
+    ('Service Summary', 'drop'), ('Provider Summary', 'drop'), ('Primary Care Plan', 'drop'), ('Reason Cd', 'keep'), ('Rsn Cds/Remarks', 'keep'), ('Adj Reason Cd', 'keep'),
+    ('Rsn Cds/Remarks Desc', 'drop'), ('Reason Code Description', 'drop'), ('Care Plan Name', 'drop'),
     ('Primary Treatment Plan', 'drop')])
 def test_free_text_and_name_rules_come_before_provider_and_payer(header, action):
     assert di.classify(header)[0] == action
@@ -678,7 +679,43 @@ def second_file():
     return 'second.csv', ('\n'.join(lines) + '\n').encode()
 
 
-NEW_CASES = {'selfpay': (selfpay_file, {}), 'typed3': (lambda: typed_file(3), {}), 'typed30': (lambda: typed_file(30), {}),
+def denial_file():
+    """Made-up denial report rows in the shape of a practice management export: reason codes beside remark text, and a
+    yes or no column. Sample data."""
+    lines = ['Enc#,DOS,Payer Name,CPT,Billed Amt,Rsn Cds/Remarks,Rsn Cds/Remarks Desc,Still open?,Tran Cd']
+    codes = ['CO-16 N290', 'PR1, MA130', 'co-97 per Zorvia Quellwright 805-555-0101', 'CO 45/N479', '', 'OA23 (see note)']
+    flags = ['Yes', 'No', 'yes', 'N', '', 'NO']
+    for n in range(6):
+        lines.append('%d,03/%02d/2026,SAMPLE PLAN A,99214,165.00,"%s",Claim lacks information,%s,X%d'
+                     % (8700 + n, n + 1, codes[n], flags[n], n))
+    return 'denial report.csv', ('\n'.join(lines) + '\n').encode()
+
+
+def test_reason_codes_stay_as_codes_only_and_a_yes_no_column_stays():
+    name, data = denial_file()
+    f = di.run(name, data, None, 5)
+    out, rec = table(pick(f, '-deidentified.csv')), pick(f, '-deid-record.txt')
+    head = out[0]
+    assert 'Rsn Cds/Remarks' in head and 'Still open?' in head
+    assert 'Rsn Cds/Remarks Desc' not in head and 'Tran Cd' not in head
+    col = lambda h: [r[head.index(h)] for r in out[1:]]
+    assert sorted(col('Rsn Cds/Remarks')) == sorted(['CO-16 N290', 'PR1 MA130', 'CO-97', 'CO 45 N479', '', 'OA23'])
+    assert sorted(col('Still open?')) == sorted(['Yes', 'No', 'yes', 'N', '', 'NO'])
+    text = pick(f, '-deidentified.csv')
+    assert 'Zorvia' not in text and 'Quellwright' not in text and '805' not in text and 'note' not in text
+    assert '- Rsn Cds/Remarks: kept (reason or remark codes, other words removed).' in rec
+    assert '- Still open?: kept (a yes or no flag).' in rec
+    assert 'non-code words in a code column' in rec
+
+
+def test_a_column_with_anything_but_yes_or_no_still_drops():
+    data = b'Enc#,Pay Amt,Still open?\n' + b''.join(b'%d,10.00,%s\n' % (100 + n, v) for n, v in
+                                                     enumerate([b'Yes', b'No', b'Yes per Zorvia']))
+    out = table(pick(di.run('x.csv', data, None, 5), '-deidentified.csv'))
+    assert 'Still open?' not in out[0]
+
+
+NEW_CASES = {'denial': (denial_file, {}), 'denial-keep': (denial_file, {'Tran Cd': 'keep'}),'selfpay': (selfpay_file, {}), 'typed3': (lambda: typed_file(3), {}), 'typed30': (lambda: typed_file(30), {}),
              'letters': (letters_file, {'Notes': 'keep'}), 'footer': (footer_file, {}),
              'short': (lambda: short_file()[:2], {'Remark': 'keep', 'Payer Name': 'keep'}),
              'second': (second_file, {'Notes': 'keep', 'Emergency': 'keep'}),

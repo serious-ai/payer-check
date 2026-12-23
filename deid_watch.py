@@ -28,7 +28,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import deidentify as di  # noqa: E402
 
-WATCH_VERSION = '0.3.0'
+WATCH_VERSION = '0.4.0'
 SETTLE_SECONDS = 20                 # a file must sit unchanged this long (a download still in progress is skipped)
 PARTIAL = re.compile(r'\.(crdownload|download|part|partial|tmp)$|^~\$|^\.', re.I)
 OK_EXT = re.compile(r'\.(csv|xlsx|txt)$', re.I)
@@ -73,6 +73,10 @@ def name_column(h):
     ws = set(header_words(h))
     return bool(ws) and 'employer' not in ws and bool((ws & NAME_WORDS and ws & (PERSON_WORDS | {'name'}))
                                                       or ws <= BARE_WORDS)
+REASON_WORDS = {'reason', 'reasons', 'rsn', 'remark', 'remarks', 'rmk'}
+CODE_HDR_WORDS = {'code', 'codes', 'cd', 'cds', 'carc', 'rarc'}
+DESC_WORDS = {'desc', 'descr', 'descrip', 'description', 'descriptions'}
+REASON_CODE = re.compile(r'^(?:(?:[A-Z]{2}[-:]?)?[A-Z]{0,2}[0-9]{1,3}[A-Z]?|CO|PR|OA|PI|CR)$')   # CO-16, N290, MA130, CO, 97
 AMOUNT_HDR = re.compile(r'amt|amount|billed|allowed|alwd|aprv|paid|pay|charge|price|fee|total|balance|bal|units?\b|qty|'
                         r'days|count|rvu|rate|adj|copay|coins|deduct', re.I)
 MONEY = re.compile(r'^-?\(?\$?[0-9,]*\.[0-9]{1,2}\)?$')
@@ -245,6 +249,18 @@ def leak_check(name, data, deid_csv, record=None, seed=None):
             n += 1
             cols.append(h)
     check('identifiers: no kept column looks like a list of account, encounter or member numbers', n, ', '.join(cols))
+
+    # 6b. a column of reason or remark codes holds code-shaped words and nothing else: no typed note, no name
+    n, cols = 0, []
+    for j, h in enumerate(oh):
+        ws = set(header_words(h))
+        if not (ws & REASON_WORDS and ws & CODE_HDR_WORDS) or ws & DESC_WORDS:
+            continue
+        bad = sum(1 for o in orows if j < len(o) and any(not REASON_CODE.match(w) for w in o[j].split()))
+        if bad:
+            n += bad
+            cols.append(h)
+    check('codes: a reason or remark code column holds codes only', n, ', '.join(cols))
 
     # 7. ages over 89
     n = 0

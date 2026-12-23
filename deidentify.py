@@ -25,8 +25,10 @@ header, then checked by its contents:
   - Free text is dropped: any header with a word like note, comment, memo, message, narrative, reason, description,
     remark, response, action or info, a bare Plan (a care plan) unless a payer, name, type, ID or amount word sits
     beside it, and a care, treatment, behavioral or payment plan. These rules come before the provider and payer
-    rules, so Provider Comments and Insurance Notes drop too. A header whose last word is code or codes (Reason Code,
-    Remark Codes) holds codes, not text, and isn't free text. A column the header rules keep drops as free text too
+    rules, so Provider Comments and Insurance Notes drop too. A reason or remark header with a code word in it (Reason
+    Code, Remark Codes, Rsn Cds/Remarks) holds codes, not text: it stays, and every word in a cell that isn't shaped
+    like a code (CO-16, N290, MA130) is removed. A column it doesn't otherwise recognize stays when every filled cell
+    is yes, no, true, false, open or closed (Still open?). Any other column the header rules keep drops as free text too
     when at least half its cells read as typed in lowercase (and, in a payer or provider column, most cells differ),
     or from 20 rows when most of its cells differ and average over 25 characters.
   - Amounts, codes, payer and provider names are kept. Any dates, phone numbers, emails or long numbers typed inside
@@ -54,7 +56,7 @@ import argparse, csv, datetime, io, math, re, secrets, sys, unicodedata, zipfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-VERSION = '0.4.0'
+VERSION = '0.5.0'
 
 # ---------- header words ----------
 W = lambda s: set(s.split())
@@ -89,7 +91,12 @@ FREETEXT = W('note notes nte comment comments cmt cmts cmnt memo memos message m
              'reasons rsn desc descr descrip description descriptions remark remarks rmk explanation explain instruction '
              'instructions complaint summary response responses action actions info information')
 CODED_TEXT = W('reason reasons rsn remark remarks rmk')      # Reason Code, Remark Codes, Adj Reason Cd hold codes
-CODE_LAST = W('code codes cd')
+CODE_HEAD = W('code codes cd cds carc rarc')                  # beside a reason or remark word: Rsn Cds/Remarks
+CODES_ONLY = 'reason or remark codes, other words removed'
+FLAG_VALUES = W('yes no y n true false open closed')        # a column of these alone holds nothing about the patient
+FLAG = 'a yes or no flag'
+# a claim adjustment or remark code: CO-16, PR 1, OA23, N290, MA130, M15, B7, a bare group code (CO) or number (97)
+CODE_TOKEN = re.compile(r'^(?:(?:CO|PR|OA|PI|CR)(?:[-: ]?[A-Z]{0,2}[0-9]{1,3}[A-Z]?)?|[A-Z]{0,2}[0-9]{1,3}[A-Z]?)$')
 DESCRIBES = W('desc descr descrip description descriptions')
 CODE_WORDS = W('cpt hcpcs proc procedure icd dx diagnosis diag drg ndc rev revenue mod modifier modifiers carc rarc sv it '
                'item service svc code codes tos pos')
@@ -213,8 +220,10 @@ def classify(header):
     if t & DATE or (t & DATE_RANGE and t & SERVICE):
         return 'year', 'a date'
     # free text and patient names before provider and payer: Provider Comments is free text, Patient Payer Name a name
+    if t & FREETEXT and t & FREETEXT <= CODED_TEXT and t & CODE_HEAD:
+        return 'keep', CODES_ONLY               # Reason Code, Remark Codes, Rsn Cds/Remarks, Adj Reason Cd
     words = [w for w in tl if not w.isdigit()]
-    if t & FREETEXT and not (words[-1] in CODE_LAST and t & FREETEXT <= CODED_TEXT):
+    if t & FREETEXT:
         return 'drop', FREE_TEXT
     if 'plan' in t and (t & CARE or not t & PLAN_PAIR or (words[-1] == 'plan' and t & PAY_PLAN)):
         return 'drop', FREE_TEXT                # a bare Plan, a care or treatment plan, or a payment plan
@@ -453,6 +462,16 @@ def typed(text):
                                 for w in ws)
 
 
+def codes_only(text, counts):
+    """A reason or remark code cell with every word that isn't shaped like a code removed (CO-16 N290 stays, a typed
+    note or a name beside it goes), so the column can hold codes and nothing else."""
+    pieces = [p for p in re.split(r'[ \t\r\n,;/|]+', text) if p]
+    keep = [p for p in pieces if CODE_TOKEN.match(p.strip('.:()[]').upper())]
+    if len(keep) < len(pieces):
+        counts['non-code words in a code column'] = counts.get('non-code words in a code column', 0) + len(pieces) - len(keep)
+    return ' '.join(p.strip('.:()[]').upper() for p in keep)
+
+
 def safe_label(stem):
     """Output names keep only words from a short fixed list, so a file name can't carry a patient's name out."""
     return '-'.join([w.lower() for w in re.findall(r'[A-Za-z]+', stem) if w.lower() in LABEL_WORDS][:3]) or 'export'
@@ -632,7 +651,10 @@ def run(filename, data, overrides=None, seed=None):
                 action, reason = 'year', 'holds dates'
             elif reason in ('not recognized', 'a date part finer than the year'):
                 reason = 'holds dates of an unknown kind, which could be birth dates (set to Year only if not)'
-        if action == 'keep':
+        if (action, reason) == ('drop', 'not recognized') and filled and all(
+                c[1] is None and c[0].strip().lower() in FLAG_VALUES for c in filled):
+            action, reason = 'keep', FLAG
+        if action == 'keep' and reason != CODES_ONLY:
             texts = [c[0] for c in filled if not NUMBER.match(c[0].strip())]
             varied = 2 * len(set(texts)) > len(texts)
             names = reason in ('payer or plan details', 'provider details, not the patient')   # their values repeat
@@ -718,6 +740,8 @@ def run(filename, data, overrides=None, seed=None):
                     v = full_names(v, pairs, inline)
                 if c['payer']:
                     v = self_pay(v, inline)
+                if c['reason'] == CODES_ONLY:
+                    v = codes_only(v, inline)
             out.append(v)
         if derived:
             a, b = parse_date(r[svc['i']]), parse_date(r[pay['i']])
