@@ -1,11 +1,51 @@
-Verdict: changes needed
-Reviewed: 260682614359efbff0dfc14531abdabe55eb2df1
+Verdict: ready
+Reviewed: c43a72c94e0d922225438338ac8f9bde7e222ca8
 
-# Round 2, December 23, 2026
+# Round 3, December 23, 2026
+
+No Important findings. This round re-tests every Important finding from rounds 1 and 2 and reads the whole branch again. The brief and rules are the same as before: `CLAUDE.md`, the de-identifier and watched-folder sections of `README.md`, the four points in the review task, `.claude/agents/reviewer.md` and `reviews/README.md`. The diff touches nothing in `scripts/`, `.github/`, the reviewer file or `CLAUDE.md`. Every probe ran on made-up rows.
+
+## Important
+
+None.
+
+## Nit
+
+- `deidentify.py:104`, `README.md:170`: an age written `M94` stays, even beside typed words (`CO-45 pt M94` becomes `CO-45 M94`), and the leak check passes it. It has the shape of a real remark code, so the pattern can't tell them apart. The README says `94F` and `F94` go, and it should say `M94` stays. Dropping a bare M code of 90 or more from a cell that had other words removed would close it, at the cost of a few real codes.
+- `deidentify.py:441`, `deid_watch.py:144`: a month and year (`03/1962`) doesn't stop either header test, so a headerless first line of `03/1962,Quorvel Priya,Jan,Insurance claim,Sample Plan B,Pending` is released. The README's list of date shapes doesn't include it, and the line falls in the gap the README describes (a name with no comma beside a word like claim). One more pattern for one or two digits, a separator and a 19xx or 20xx year would catch it.
+- `deid_watch.py:135`: some real headers with a comma block the watched folder though the de-identifier passes them: `Modifier 1, Modifier 2`, `Diagnosis, Primary`, `Payer, Group`, `Provider, Rendering`, `Amount, Billed`, `Location, Facility`, `CPT, Mod`. `Dx1, Dx2` and `Patient Name (Last, First M.)` stop both. This is what's left of round 2's second nit. It fails safe.
+- `deid_watch.py:46`: headers such as `Ins 1 Marital Status` and `Ins 1 Decision` read as a day and a month (1 Mar, 1 Dec) and block the watched folder. It fails safe.
+- `deidentify.py:428`: a productivity export headed `Resource,Appointments,No Shows,Cancellations,New Pts,Est Pts,Collections` stops as naming no column. A few more words (appointments, pts, collections, resource) would fix it.
+- `deidentify.py:437`, `deid_watch.py:142`: the leak check's street test misses `12-B Elm St`, `12 Oak Sq` and `12 Oak Loop`, which the de-identifier's catches. The other way round, the page and the script don't stop on a web link or an IP address in a header, and the leak check does.
+- `deid_watch.py:133` and `:139`, `deidentify.py:103`: comments left over from earlier rounds. One says the same thing twice, and the date comment sits above the street pattern.
+
+## Round 2's Important findings
+
+- 1, the installer's own test: fixed. The inbox is aged with the file, and a new test runs the script's `--test` steps as written and gets a released copy.
+- 2, names with a second comma, parentheses, quotes or another alphabet: fixed. Every shape listed now stops both header tests, and so do a semicolon, a backtick apostrophe and a no-break space. Through the watched folder, the shapes I ran were blocked and no part of the name reached the outbox or the log.
+- 3, more full date shapes: fixed. All eight listed shapes stop both header tests, and so do `1962-Mar-14`, `1962MAR14`, `March the 14th, 1962` and dates with an en dash.
+
+## Round 1's Important findings
+
+All six are still fixed: a code column kept by hand is cleaned, two-word last names and suffixes stop the run, so do the other date formats, underscored and capitalized headers pass, Claim Adjustment Reason Code stays, and `94F` goes.
+
+## Checked and fine
+
+- `python3 -m pytest -q`: 650 passed in 79 seconds, none skipped, the page tests included. That matches the pull request.
+- Page against script: 1,500 random made-up files with odd headers, code cells and hand choices. 526 ran and 974 stopped, with no difference in any output file or message. An earlier pass with invisible control characters in the cells (a next-line mark, a byte-order mark mid-row) differed on 21 files, only in whether that character was trimmed. That trimming is older than this branch.
+- The leak check raised on none of the files it was run on.
+- 29 made-up header rows in the style of common billing and practice systems, 24 rows each. 27 passed the whole run. One stopped (the fifth nit). One was blocked for a `Pt Resp` column by a leak-check rule this branch doesn't change.
+- Shared codes: `Enc#`, `Enc #` and `ENC#` linked and `Encounter #` didn't. No raw visit number or typed name reached the outbox or the log. Each key held only its own rows at mode 600. When one of two files had no header row, it was blocked and the other kept codes of its own. The codes come from a shuffle by the system's random source, so nothing in a code points back to a visit number.
+- A report with its header printed again and a printed-by footer passed, and neither the name in the footer nor its raw visit numbers came out.
+- About 1,000 reason and remark header combinations are kept now that main dropped or coded, all cleaned to codes only. The ones that went from kept to dropped have an amount, ID or subscriber word beside the code word, as the README says.
+- The header messages are fixed text and quote no cell.
+- The diff and the commit messages hold no client names, private repo names, local paths or email addresses apart from the no-reply address in the attribution lines.
+
+# Round 2, on 260682614359efbff0dfc14531abdabe55eb2df1 (changes needed)
 
 This round covers what changed since f4cadf3, and re-tests round 1's six Important findings. The brief and rules are the same as in round 1. The diff still touches nothing in `scripts/`, `.github/`, the reviewer file or `CLAUDE.md`. Every probe ran on made-up rows.
 
-## Important
+### Important
 
 **1. The installer's own test now fails.** `deid_watch.py:532`, `tools/install-deid-watch.sh:62`.
 
@@ -28,7 +68,7 @@ This round covers what changed since f4cadf3, and re-tests round 1's six Importa
 - Round 1's shapes are fixed, but the brief, the README and the page all say "any written shape".
 - Fix: match a month word next to a digit with any or no punctuation between them, and three groups of digits with any separator between them. Do it in all three files, since the leak check misses the same ones.
 
-## Nit
+### Nit
 
 - `deidentify.py:103`, `deid_watch.py:86`: an age written sex first still reads as a code. `CO-45 pt F94` keeps `F94`, and the leak check passes it. Real codes start with only a few letters (M, MA and N for remarks; A, B, D, P, W and Y for adjustments), so listing those would close it, except `M94`, which is a code shape. The same list would drop initials and an age, such as `JD94`.
 - `deid_watch.py:132`: real headers with a comma block the watched folder though the de-identifier passes them: `Charges, Total`, `Date, Posted`, `Address, City`, `Diagnosis, Primary`, `Modifier 1, Modifier 2`, `Payer, Group`. A few more words in `COMMA_WORDS` would fix it (total, posted, address, diagnosis, modifier, group, paid, billed, allowed).
@@ -37,7 +77,7 @@ This round covers what changed since f4cadf3, and re-tests round 1's six Importa
 - `deidentify.py:435`: `Dx 1/2` and `Bal 12/31/2025` as headers now stop the scrub. That's safe, and the message mentions a date. The README names only month columns.
 - `deid_watch.py:46`: the leak check's own test misses `3/14` and `3/14/'62`, which the de-identifier's test catches.
 
-## Round 1's Important findings
+### Round 1's Important findings
 
 - 1, a code column kept by hand: fixed. It's cleaned to codes only on the page and in the script, and the record says so.
 - 2, a Last, First name with a space, suffix, curly apostrophe or header word: the listed shapes are fixed. Finding 2 above is what's left.
@@ -46,7 +86,7 @@ This round covers what changed since f4cadf3, and re-tests round 1's six Importa
 - 5, Claim Adjustment Reason Code dropped: fixed, with `Claim Adj Reason Codes`, `Claim Reason Code` and `Payment Reason Code`.
 - 6, an age over 89 in a code column: fixed for a letter after the number. The first nit is the sex-first form.
 
-## Checked and fine
+### Checked and fine
 
 - `python3 -m pytest -q`: 577 passed in 79 seconds, none skipped, the page tests included. That matches the pull request.
 - `python3 scripts/check_reviews.py` printed not ready, as it should while the verdict is changes needed.
