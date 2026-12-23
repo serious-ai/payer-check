@@ -1,46 +1,34 @@
-Verdict: changes needed
-Reviewed: c5fd2bda54b2ca0e17219047a3d97ea1acc37c46
+Verdict: ready
+Reviewed: 6dcdf86bae06bebc2122933c250cc73923efad1a
 
-Docs only. Three claims in `docs/SECURITY.md` say more than the code does, and the brief counts that as Important. Each is a wording fix. All test data below is made up.
+Round 2 covers only the change to `docs/SECURITY.md` since round 1 (`c5fd2bda54b2ca0e17219047a3d97ea1acc37c46`). All three Important findings are fixed. All test data below is made up.
 
 ## Important
 
-1. `docs/SECURITY.md:35`: `--keep` doesn't always bring "the name and number checks". They run only on a column that would have dropped by default (`'scan': auto == 'drop' and action == 'keep'`, `deidentify.py:784`). Columns coded, cut to a year or age-capped by default don't get them.
-   - `--keep "Account Number"` on made-up five-digit account numbers left every one in the copy. The record said "Kept. Set by hand." and "no ... long numbers found". The leak check, called directly on that copy, passed it.
-   - The same column holding `A-1002 Jane Roe` kept the name and the number.
-   - `--keep "Age"` left an age of 91 as is.
-   - The README limits this promise to columns dropped by default (`README.md:173`). This line should too, and should say that keeping an identifier or age column by hand turns its protection off. As written it tells a maintainer this path is already covered.
-
-2. `docs/SECURITY.md:14`: a name doesn't stop a file with no header row unless its cell has a comma or semicolon, or the value repeats below. The row lists "a name ... shape" with no limit, and says the script, page and leak check each test for the list.
-   - A headerless file starting `Zorvia Quill,Aetna Insurance,Open Claim,Alpha` passed the hands-off scrub and was released, with that name printed in the outbox record as a column header.
-   - The known gap at line 19 covers files that trip "none of the header tests", but a reader of line 14 would think a name trips one. The README says it outright ("a name with no comma", `README.md:165`). Say the same here.
-   - The leak check's own list is also narrower than the script's. Called alone, `header_faults` finds nothing in a header cell of `3/14` or `12 Oak Loop`. The script stops both, so nothing got out this way.
-
-3. `docs/SECURITY.md:26`: files with the same visit or claim number header share codes only when that header is the first coded column in each file (`deidentify.py:716`, `deid_watch.py:558-578`). Two files that both began `MRN,Enc#` got separate codes, though both hold `Enc#`. The README says files that "lead with" the header (`README.md:202`). This errs on the safe side, so the stakes are low, and adding "lead with" fixes it.
+None.
 
 ## Nit
 
-None.
+1. `docs/SECURITY.md:35`: "dates and numbers of six or more digits replaced" is a little too broad. In a service date column kept by hand, `3 14 2026` and `2026.03.14` came through whole, as `14MAR2026` did in a payment date column, and the leak check passed both copies. An account number with a letter against its digits, `A1234567`, stayed too. This is a Nit because the same line ends by saying that keeping an identifier, date or age column turns most of its protection off, so nobody is told these are covered. "Dates in common written forms, and standalone numbers of six or more digits" would be exact.
+2. `docs/SECURITY.md:35`: the same bracket leaves out other checks every kept column gets: phones, emails, links, labeled names, and two words of one row's name side by side. A full name typed in a kept Age cell became `[name] [name]` because the file had a name column. "A name ... stays" is true only when those checks miss it. This errs on the safe side.
+3. `docs/SECURITY.md:14`: the leak check's list is shorter in places, but it also catches two shapes the script doesn't, a web link and an IP address. "A list of its own, narrower in places" would be exact.
 
 ## Pre-existing
 
-None raised. The behavior behind findings 1 and 2 was there before this branch. This branch only describes it.
+- `README.md:172` says dates typed inside kept columns are replaced, with the same missing limit as Nit 1. This branch doesn't change it.
+
+## Round 1 findings, re-tested
+
+1. **`--keep` (line 35): fixed.** The line now separates a column that would have dropped from one that would have been coded, cut to a year or capped. In the runs, a kept Account Number column still held `12345` and `A-1002 Jane Roe`, and a kept Age column still held 91 and 95. A kept unrecognized column got the name and short-number checks. All as the line says.
+2. **Header test (lines 14 and 19): fixed.** Each shape was put in the first cell of a headerless file whose other cells held header words:
+   - The script stopped on a full date, `3/14`, five digits, a phone, an email, a Social Security number, two street addresses, and a name with a comma or a semicolon. No message quoted the cell.
+   - A name with no comma and an age of 91 got through, as the gap at line 19 now says.
+   - The leak check alone missed `3/14` and `12 Oak Loop`, which fits "a shorter list".
+   - The page's header test was read against the script's, and has the same rules.
+3. **Linking (line 26): fixed.** In temporary folders, pairs that led with the same Enc#, Claim Number or Invoice Number header shared codes. Pairs that led with MRN, Account Number or Member ID didn't, and neither did two files that both began `MRN,Enc#`.
 
 ## What was checked
 
-- **Tests**, using the skill's setup and three commands, run side by side in a fresh clone: 35, 556 and 59 passed, none skipped.
-- **Hands-off scrub, sample CSV**: passed, with three files in the outbox and the key only in `keys-for-practice`.
-- **Hands-off scrub, headerless copy (`tail -n +5`)**: blocked. The outbox held only a `-BLOCKED.txt` with the fixed column-names message and no cell. `deidentify.py` stopped with the same text.
-- **Hands-off scrub, two copies moved in together**: both passed, and both reports say "shared with 1 other file(s)".
-- **Pages**: the de-identifier page stopped on the headerless copy and quoted no visit number from it. The three tool pages and both demos had no sideways overflow at 390px and 1280px on load. The full sample runs, answer keys and no-network checks were covered by the tests, not repeated by hand.
-- **Other claims that hold**:
-  - The policy is on all five pages, each with a request-recording test.
-  - The live home page loads one outside script.
-  - The kept yes/no and code columns, the second-date rule and the shared codes' random source match the code.
-  - P&L input file names reach the two files named, and the rates errors quote headers.
-  - The leak check borrows the reader, header finder and date reader.
-  - Neither script tested the header row before #40.
-  - Main requires `test`, `licenses` and `review`, with `review` tied to the review App.
-- **`_config.yml`**: adds only `docs`. No other root file or folder starts with that name, and nothing on the site links to it. Jekyll wasn't available, so the site wasn't built. `reviews/`, excluded by the same list, returns 404 on the live site.
-- **`CLAUDE.md`**: the new line adds steps and leaves the review rule unchanged.
-- **Gate files**: nothing in `scripts/`, `.github/` or the reviewer file changed. Before this file existed, `python3 scripts/check_reviews.py` reported the review missing and exited 1, as `reviews/README.md` describes.
+- **Tests**: `tests/test_deidentify.py` and `tests/test_deid_watch.py`, 556 passed and none skipped. The other test files weren't re-run, since only this document changed after round 1, when they passed.
+- **Scope**: the only files changed since round 1 are `docs/SECURITY.md` and this review.
+- **Private details**: none found in the new wording or the two commit messages since round 1.
