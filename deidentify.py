@@ -27,8 +27,8 @@ header, then checked by its contents:
     beside it, and a care, treatment, behavioral or payment plan. These rules come before the provider and payer
     rules, so Provider Comments and Insurance Notes drop too. A reason or remark header with a code word in it (Reason
     Code, Remark Codes, Rsn Cds/Remarks) holds codes, not text: it stays, and every word in a cell that isn't shaped
-    like a code (CO-16, N290, MA130) is removed. A column it doesn't otherwise recognize stays when every filled cell
-    is yes, no, true, false, open or closed (Still open?). Any other column the header rules keep drops as free text too
+    like a code (CO-16, N290, MA130) is removed, and bare numbers go too in a cell that had other words. A column it doesn't otherwise recognize stays when every filled cell
+    is yes, no, y, n, true, false, open or closed (Still open?). Any other column the header rules keep drops as free text too
     when at least half its cells read as typed in lowercase (and, in a payer or provider column, most cells differ),
     or from 20 rows when most of its cells differ and average over 25 characters.
   - Amounts, codes, payer and provider names are kept. Any dates, phone numbers, emails or long numbers typed inside
@@ -50,7 +50,9 @@ header, then checked by its contents:
     without capitals can still get through.
 
 Standard library only, Python 3.9 or newer. deidentify.html does the same thing in a browser, line for line,
-and tests/test_deidentify.py requires both to write byte-identical files from the same input.
+and tests/test_deidentify.py requires both to write byte-identical files from the same input. The one exception is
+run's visit_map, which only the watched folder (deid_watch.py) uses, to give files scrubbed together the same visit
+codes; the page scrubs one file at a time.
 """
 import argparse, csv, datetime, io, math, re, secrets, sys, unicodedata, zipfile
 import xml.etree.ElementTree as ET
@@ -91,6 +93,7 @@ FREETEXT = W('note notes nte comment comments cmt cmts cmnt memo memos message m
              'reasons rsn desc descr descrip description descriptions remark remarks rmk explanation explain instruction '
              'instructions complaint summary response responses action actions info information')
 CODED_TEXT = W('reason reasons rsn remark remarks rmk')      # Reason Code, Remark Codes, Adj Reason Cd hold codes
+ADJ = W('adj adjustment adjustments')                       # Adj Reason Cd names a code, not an amount
 CODE_HEAD = W('code codes cd cds carc rarc')                  # beside a reason or remark word: Rsn Cds/Remarks
 CODES_ONLY = 'reason or remark codes, other words removed'
 FLAG_VALUES = W('yes no y n true false open closed')        # a column of these alone holds nothing about the patient
@@ -220,7 +223,7 @@ def classify(header):
     if t & DATE or (t & DATE_RANGE and t & SERVICE):
         return 'year', 'a date'
     # free text and patient names before provider and payer: Provider Comments is free text, Patient Payer Name a name
-    if t & FREETEXT and t & FREETEXT <= CODED_TEXT and t & CODE_HEAD:
+    if t & FREETEXT and t & FREETEXT <= CODED_TEXT and t & CODE_HEAD and not t & (NAME | PERSON | ID | ID_SUFFIX | AMOUNT - ADJ):
         return 'keep', CODES_ONLY               # Reason Code, Remark Codes, Rsn Cds/Remarks, Adj Reason Cd
     words = [w for w in tl if not w.isdigit()]
     if t & FREETEXT:
@@ -410,6 +413,51 @@ def is_blank(cell):
     return cell[0].strip() == '' and cell[1] is None
 
 
+class NoHeaderRow(ValueError):
+    """The row taken as the column headers reads as a line of data. Its message quotes no cell."""
+
+
+NO_HEADER = ("the first full row doesn't read as column names (it holds a date, a long number, a name or a value "
+             "repeated below it, or no word such as Date, Amt, Payer or Code). If the file has no header row, add a row "
+             "of column names above the first line and run it again")
+# A word that names a column. A real export's header row holds at least one; a patient's line rarely does.
+HEADER_WORDS = W('amt amount amounts date dt dos name nm payer payor cpt hcpcs code codes cd cds desc descr description '
+                 'id num number nbr enc encounter acct account type status bal balance qty units unit dx diag diagnosis '
+                 'pos modifier mod svc service proc procedure ins insurance carrier patient pt mrn claim tran transaction '
+                 'rendering referring prov provider loc location facility dept remark remarks reason rsn price fee charge '
+                 'chg allowed alwd aprv adj ded copay coins dob ssn phone address city zip email sex gender age')
+PERSONAL = re.compile(r'[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}|(?:^|[^0-9])[0-9]{3}-[0-9]{2}-[0-9]{4}(?![0-9])'
+                      r'|(?:\([0-9]{3}\) ?|(?:^|[^0-9])[0-9]{3}[-. ])[0-9]{3}[-. ][0-9]{4}(?![0-9])')
+COMMA_NAME = re.compile("^[%s][%s0-9'-]+, ?[%s][%s0-9.' -]*$" % (LETTERS, LETTERS, LETTERS, LETTERS))
+
+
+def trimmed(row):
+    out = [c[0].strip() for c in row]
+    while out and not out[-1]:
+        out.pop()
+    return out
+
+
+def data_like(rows, h):
+    """True when the row taken as the column headers reads as a patient's line: a cell holding a date, five or more
+    digits in a row, an email, phone or Social Security number shape, or a Last, First name that names no column; a
+    cell whose value turns up again in its own column below (a header repeated on each page doesn't count); or no
+    cell holding a word that names a column (HEADER_WORDS)."""
+    head = trimmed(rows[h])
+    below = [r for r in rows[h + 1:] if trimmed(r) != head]
+    named = False
+    for i, v in enumerate(head):
+        if not v:
+            continue
+        if (parse_date((v, None)) is not None or re.search('[0-9]{5}', v) or PERSONAL.search(v)
+                or (COMMA_NAME.match(v) and classify(v)[1] == 'not recognized')
+                or any(i < len(r) and r[i][0].strip() == v for r in below)):
+            return True
+        if set(tokens(v)) & HEADER_WORDS:
+            named = True
+    return not named
+
+
 def find_header(rows):
     counts = [sum(1 for c in r if not is_blank(c)) for r in rows[:200]]
     most = max(counts or [0])
@@ -417,6 +465,8 @@ def find_header(rows):
         filled = [c for c in r if not is_blank(c)]
         words = [c for c in filled if c[1] is None and not NUMBER.match(c[0].strip()) and parse_date(c) is None]
         if len(filled) >= max(2, math.ceil(0.6 * most)) and all(c[1] is None for c in filled) and 2 * len(words) >= len(filled):
+            if data_like(rows, i):
+                raise NoHeaderRow(NO_HEADER)
             return i
     raise ValueError("couldn't find the row of column headers in the first 30 rows")
 
@@ -464,10 +514,12 @@ def typed(text):
 
 def codes_only(text, counts):
     """A reason or remark code cell with every word that isn't shaped like a code removed (CO-16 N290 stays, a typed
-    note or a name beside it goes), so the column can hold codes and nothing else."""
+    note or a name beside it goes). When anything was removed from a cell, its bare numbers go too (CO-16 DOB 3 14 62
+    keeps CO-16), since beside typed text a number can be a date, an age or part of an account number."""
     pieces = [p for p in re.split(r'[ \t\r\n,;/|]+', text) if p]
     keep = [p for p in pieces if CODE_TOKEN.match(p.strip('.:()[]').upper())]
-    if len(keep) < len(pieces):
+    if len(keep) < len(pieces):                 # typed text was there, so a bare number may be a date, age or account
+        keep = [p for p in keep if re.search(r'[A-Z]', p.upper())]
         counts['non-code words in a code column'] = counts.get('non-code words in a code column', 0) + len(pieces) - len(keep)
     return ' '.join(p.strip('.:()[]').upper() for p in keep)
 
@@ -613,10 +665,8 @@ SECOND_DATE = ('a second date. The days column carries the gap, and this year be
                'down the service date')
 
 
-def run(filename, data, overrides=None, seed=None):
-    """Returns {output file name: text}. overrides maps a column header to keep, drop, code or year."""
-    overrides = overrides or {}
-    stem = safe_label(re.sub(r'\.(csv|xlsx|txt)$', '', Path(filename).name, flags=re.I))
+def parse(data):
+    """The file read into (sheet name, header row index, headers, data lines, number of lines left out)."""
     if data[:2] == b'PK':
         rows, sheet = read_xlsx(data)
     else:
@@ -640,6 +690,45 @@ def run(filename, data, overrides=None, seed=None):
     if lines and (codes or dates) and 10 * sum(1 for r in lines if anchored(r, codes, dates)) >= 9 * len(lines):
         lines = [r for r in lines if anchored(r, codes, dates)]   # nearly every line has one, so a line without is a footer
     footers, body = len(body) - len(lines), lines
+    return sheet, h, headers, body, footers
+
+
+def visit_values(data):
+    """The header of the file's first coded column (its visit or encounter number) and that column's distinct raw
+    values in file order, or (None, []) when it has none. The watched folder uses it to give files scrubbed in one run
+    the same visit codes."""
+    sheet, h, headers, body, footers = parse(data)
+    for i, n in enumerate(headers):
+        if classify(n)[0] == 'code':
+            seen, out = set(), []
+            for r in body:
+                v = r[i][0].strip()
+                if v and v not in seen:
+                    seen.add(v)
+                    out.append(v)
+            return n, out
+    return None, []
+
+
+def shared_visit_map(values, seed):
+    """One random code per distinct visit value across several files: V plus a number from a shuffled order, so a
+    code says nothing about the visit and two files from one run can be matched on it."""
+    distinct, known = [], set()
+    for v in values:
+        if v not in known:
+            known.add(v)
+            distinct.append(v)
+    width_n = max(4, len(str(len(distinct))))
+    order = shuffled(range(len(distinct)), mulberry32((seed ^ 0x5BD1E995) & 0xFFFFFFFF))
+    return {distinct[k]: 'V' + str(n + 1).zfill(width_n) for n, k in enumerate(order)}
+
+
+def run(filename, data, overrides=None, seed=None, visit_map=None):
+    """Returns {output file name: text}. overrides maps a column header to keep, drop, code or year. visit_map, from
+    shared_visit_map, codes the first coded column for several files alike (the watched folder only)."""
+    overrides = overrides or {}
+    stem = safe_label(re.sub(r'\.(csv|xlsx|txt)$', '', Path(filename).name, flags=re.I))
+    sheet, h, headers, body, footers = parse(data)
 
     cols = []
     for i, name in enumerate(headers):
@@ -652,7 +741,7 @@ def run(filename, data, overrides=None, seed=None):
             elif reason in ('not recognized', 'a date part finer than the year'):
                 reason = 'holds dates of an unknown kind, which could be birth dates (set to Year only if not)'
         if (action, reason) == ('drop', 'not recognized') and filled and all(
-                c[1] is None and c[0].strip().lower() in FLAG_VALUES for c in filled):
+                c[1] is None and c[0].strip(' \t\r\n').lower() in FLAG_VALUES for c in filled):
             action, reason = 'keep', FLAG
         if action == 'keep' and reason != CODES_ONLY:
             texts = [c[0] for c in filled if not NUMBER.match(c[0].strip())]
@@ -686,10 +775,19 @@ def run(filename, data, overrides=None, seed=None):
         width_n = max(4, len(str(len(distinct))))
         prefix = PREFIXES[prefix_at % len(PREFIXES)] + ('' if prefix_at < len(PREFIXES) else str(prefix_at // len(PREFIXES)))
         prefix_at += 1
+        c['distinct'] = len(distinct)
+        if visit_map is not None and prefix_at == 1:   # the visit column, coded alike across the files of one run
+            if any(v not in visit_map for v in distinct):
+                raise ValueError('a visit value is missing from the shared visit codes')
+            c['map'] = {v: visit_map[v] for v in distinct}
+            c['rank'] = {v: int(visit_map[v][1:]) for v in distinct}
+            c['shared'] = True
+            for v in distinct:
+                key_rows.append((c['name'], v, c['map'][v]))
+            continue
         order = shuffled(range(len(distinct)), mulberry32((seed + 0x9E3779B9 * (c['i'] + 1)) & 0xFFFFFFFF))
         c['map'] = {distinct[k]: prefix + str(n + 1).zfill(width_n) for n, k in enumerate(order)}
         c['rank'] = {distinct[k]: n for n, k in enumerate(order)}
-        c['distinct'] = len(distinct)
         for v in distinct:
             key_rows.append((c['name'], v, c['map'][v]))
 
@@ -795,6 +893,8 @@ def record(sheet, h, footers, body, cols, derived, missing_days, inline, unreada
         a, n = c['action'], c['name']
         if a == 'code':
             line = 'replaced with random codes, %s. Codes are not made from anything about the patient, and the key stays at the practice.' % plural(c['distinct'], 'distinct value')
+            if c.get('shared'):
+                line += ' The codes are shared with the other files scrubbed in the same run, so their rows can be matched.'
         elif a == 'year':
             line = 'cut to the year, %s' % plural(c['filled'], 'cell')
             if unreadable.get(n):

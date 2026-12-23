@@ -683,9 +683,10 @@ def denial_file():
     """Made-up denial report rows in the shape of a practice management export: reason codes beside remark text, and a
     yes or no column. Sample data."""
     lines = ['Enc#,DOS,Payer Name,CPT,Billed Amt,Rsn Cds/Remarks,Rsn Cds/Remarks Desc,Still open?,Tran Cd']
-    codes = ['CO-16 N290', 'PR1, MA130', 'co-97 per Zorvia Quellwright 805-555-0101', 'CO 45/N479', '', 'OA23 (see note)']
-    flags = ['Yes', 'No', 'yes', 'N', '', 'NO']
-    for n in range(6):
+    codes = ['CO-16 N290', 'PR1, MA130', 'co-97 per Zorvia Quellwright 805-555-0101', 'CO 45/N479', '', 'OA23 (see note)',
+             'CO-16 DOB 3 14 62', 'CO-45 pt is 94 yo']
+    flags = ['Yes', 'No', 'yes', 'N', '', 'NO', 'y', 'n']
+    for n in range(len(codes)):
         lines.append('%d,03/%02d/2026,SAMPLE PLAN A,99214,165.00,"%s",Claim lacks information,%s,X%d'
                      % (8700 + n, n + 1, codes[n], flags[n], n))
     return 'denial report.csv', ('\n'.join(lines) + '\n').encode()
@@ -699,10 +700,13 @@ def test_reason_codes_stay_as_codes_only_and_a_yes_no_column_stays():
     assert 'Rsn Cds/Remarks' in head and 'Still open?' in head
     assert 'Rsn Cds/Remarks Desc' not in head and 'Tran Cd' not in head
     col = lambda h: [r[head.index(h)] for r in out[1:]]
-    assert sorted(col('Rsn Cds/Remarks')) == sorted(['CO-16 N290', 'PR1 MA130', 'CO-97', 'CO 45 N479', '', 'OA23'])
-    assert sorted(col('Still open?')) == sorted(['Yes', 'No', 'yes', 'N', '', 'NO'])
+    # a bare number beside typed words could be a birth date or an age, so it goes with the words
+    assert sorted(col('Rsn Cds/Remarks')) == sorted(['CO-16 N290', 'PR1 MA130', 'CO-97', 'CO 45 N479', '', 'OA23',
+                                                     'CO-16', 'CO-45'])
+    assert sorted(col('Still open?')) == sorted(['Yes', 'No', 'yes', 'N', '', 'NO', 'y', 'n'])
     text = pick(f, '-deidentified.csv')
     assert 'Zorvia' not in text and 'Quellwright' not in text and '805' not in text and 'note' not in text
+    assert not any(re.search(r'\b(3|14|62|94)\b', v) for v in col('Rsn Cds/Remarks'))
     assert '- Rsn Cds/Remarks: kept (reason or remark codes, other words removed).' in rec
     assert '- Still open?: kept (a yes or no flag).' in rec
     assert 'non-code words in a code column' in rec
@@ -1221,3 +1225,62 @@ def fallback_file():
     lines = ['Enc#,Patient Name,Enc Referring,Payer Name,Pay Amt'] + [
         '%d,%s,"%s","%s",10.00' % (8700 + n, p, c, c) for n, (p, c) in enumerate(rows)]
     return 'fallback.csv', ('\n'.join(lines) + '\n').encode()
+
+
+# A file with no header row: its first full row is a patient's line and must never become the column headers, since
+# the record and the copy print headers. Made-up rows only.
+def headerless(first, rows=12):
+    lines = [first] if first else []
+    for n in range(rows):
+        lines.append('"Samplemer%s, Quenna",A%05d,03/%02d/2026,Office visit,SAMPLE PLAN A,Paid' % ('xyzw'[n % 4], 80000 + n, n + 1))
+    return ('\n'.join(lines) + '\n').encode()
+
+
+NO_HEADER_CASES = {     # each line but the last two holds a word that names a column (claim), so only its own rule stops it
+    'a date': 'Quorvel Priya,X1,01/14/2026,Insurance claim,Sample Plan B,Pending',
+    'a long number': 'Quorvel Priya,A100200,Jan,Insurance claim,Sample Plan B,Pending',
+    'a value repeated below': 'Quorvel Priya,X1,Jan,Insurance claim,SAMPLE PLAN A,Paid',
+    'a Last, First name': '"Quorvel, Priya",X1,Jan,Insurance claim,Sample Plan B,Pending',
+    'a phone number': 'Quorvel Priya,805-555-0101,Jan,Insurance claim,Sample Plan B,Pending',
+    'no word that names a column': 'Quorvel Priya,Office visit,Sample Plan B,Dr Vale,Paid,Quenna',
+    'under a title line': None,
+}
+
+
+def no_header_file(case):
+    if case == 'under a title line':
+        return ('Sample Practice report\n').encode() + headerless(None)
+    return headerless(NO_HEADER_CASES[case])
+
+
+@pytest.mark.parametrize('case', list(NO_HEADER_CASES))
+def test_a_file_with_no_header_row_stops_without_quoting_a_cell(case):
+    with pytest.raises(di.NoHeaderRow) as e:
+        di.run('report.csv', no_header_file(case), None, 7)
+    assert str(e.value) == di.NO_HEADER
+    assert not re.search(r'Quorvel|Samplemer|Quenna|Priya|[0-9]{3}', str(e.value))
+
+
+@pytest.mark.parametrize('case', ['repeated', 'repeated, trailing blank', 'last first'])
+def test_true_header_rows_still_pass(case):
+    head = 'Enc#,DOS,Patient Name (Last, First),CPT,Payer Name,Pay Amt' if case == 'last first' else \
+        'Enc#,DOS,Last Name,CPT,Payer Name,Pay Amt'
+    lines = [head]
+    for n in range(12):
+        if n == 6 and case.startswith('repeated'):
+            lines.append(head + (',' if 'trailing' in case else ''))    # the header printed again on page two
+        lines.append('%d,03/%02d/2026,"Samplemer, Quenna",99214,SAMPLE PLAN A,82.00' % (5100 + n, n + 1))
+    f = di.run('report.csv', ('\n'.join(lines) + '\n').encode(), None, 7)
+    rec = pick(f, '-deid-record.txt')
+    assert 'Samplemer' not in rec and 'Quenna' not in rec
+
+
+@pytest.mark.parametrize('case', list(NO_HEADER_CASES))
+def test_page_stops_on_a_file_with_no_header_row_like_the_script(browser, case):
+    ctx, page, log = open_page(browser, PAGE.as_uri())
+    msg = page.evaluate("""async ([b64]) => {
+        const u8 = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+        try { await window.deidentify.run('report.csv', u8, {}, 42); return 'ran'; } catch (e) { return e.message; } }""",
+                        [base64.b64encode(no_header_file(case)).decode()])
+    ctx.close()
+    assert msg == di.NO_HEADER
