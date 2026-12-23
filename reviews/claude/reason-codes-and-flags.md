@@ -1,9 +1,66 @@
 Verdict: changes needed
-Reviewed: f4cadf3b213794361f2361cb8273ab7d79738280
+Reviewed: 260682614359efbff0dfc14531abdabe55eb2df1
+
+# Round 2, December 23, 2026
+
+This round covers what changed since f4cadf3, and re-tests round 1's six Important findings. The brief and rules are the same as in round 1. The diff still touches nothing in `scripts/`, `.github/`, the reviewer file or `CLAUDE.md`. Every probe ran on made-up rows.
+
+## Important
+
+**1. The installer's own test now fails.** `deid_watch.py:532`, `tools/install-deid-watch.sh:62`.
+
+- `run_once` now returns early until the inbox folder has been unchanged for 20 seconds. `install-deid-watch.sh --test` makes a new inbox, copies the sample in, backdates only the file, and runs once. So nothing runs.
+- Reproduced with the script's own `--test` steps on Linux: the outbox is empty, the last `cat` finds no report, and the script exits 1 before it deletes its temporary folder. main's watcher passes on the same folder.
+- The README tells people to install with `--test`, and this change needs a reinstall, so the first thing the owner sees is a failure and no proof that the scrub works.
+- Fix: backdate `$T/root/inbox` too, after the copy, or pass `--settle 0`. Add a test that runs those steps.
+
+**2. Last, First names with a second comma, parentheses or quotes still get through both header tests.** `deidentify.py:433` (`COMMA_NAME`), `deidentify.html:525`, `deid_watch.py:133` (`COMMA_SHAPE`).
+
+- Both patterns allow one comma and no parentheses or quotes. `Quorvel, Jr., Priya`, `Quorvel, Priya, Jr`, `Quorvel, Priya (Pri)` and `Quorvel, Priya "Pri"` pass both. So do `Quorvel; Priya`, ``O`Quorvel, Priya``, a no-break space after the comma, and names in another alphabet (`tokens` and `header_words` keep only a to z, so no word is left to test).
+- Reproduced through the watched folder: a headerless first line of `"Quorvel, Jr., Priya",X1,Jan,Insurance claim,Sample Plan B,Pending` was released, with the name in the outbox. The second and third shapes did the same.
+- This is the rest of round 1's finding 2, with the same narrow conditions. A suffix between commas is a normal way to print a name.
+- Fix: drop the shape. Stop on any cell that has a comma or semicolon and a word no header rule knows, and count a word outside a to z as unknown. `Patient Name (Last, First)`, `Last, First, MI` and `City, State, Zip` have no unknown word, so they still pass.
+
+**3. Some full dates still get through both header tests, and the README says any written shape stops.** `deidentify.py:435` (`HEADER_DATE`), `deidentify.html:527`, `deid_watch.py:46` and `:134`, `README.md:165`.
+
+- `14MAR1962`, `14Mar62`, `14/Mar/1962`, `14.Mar.1962`, `Mar-14-1962`, `14th March 1962`, `1962.03.14` and `3 14 1962` all pass both.
+- Reproduced through the watched folder: first lines holding `14MAR1962`, `14/Mar/1962` and `Mar-14-1962` were each released, with the full date and the name in the outbox.
+- Round 1's shapes are fixed, but the brief, the README and the page all say "any written shape".
+- Fix: match a month word next to a digit with any or no punctuation between them, and three groups of digits with any separator between them. Do it in all three files, since the leak check misses the same ones.
+
+## Nit
+
+- `deidentify.py:103`, `deid_watch.py:86`: an age written sex first still reads as a code. `CO-45 pt F94` keeps `F94`, and the leak check passes it. Real codes start with only a few letters (M, MA and N for remarks; A, B, D, P, W and Y for adjustments), so listing those would close it, except `M94`, which is a code shape. The same list would drop initials and an age, such as `JD94`.
+- `deid_watch.py:132`: real headers with a comma block the watched folder though the de-identifier passes them: `Charges, Total`, `Date, Posted`, `Address, City`, `Diagnosis, Primary`, `Modifier 1, Modifier 2`, `Payer, Group`. A few more words in `COMMA_WORDS` would fix it (total, posted, address, diagnosis, modifier, group, paid, billed, allowed).
+- `deidentify.py:477`: a headerless file whose lines are mostly numbers and dates never gets to the header test. It stops with "couldn't find the row of column headers", and the blocked report says only `stopped (ValueError)`. Nothing leaks, but the pull request says the report names the header problem in plain words, and this is a common shape.
+- `deidentify.py:103`: `CO- 16` and `CO-16*` come out blank, and `CO -16` comes out as `CO`. The record counts the loss.
+- `deidentify.py:435`: `Dx 1/2` and `Bal 12/31/2025` as headers now stop the scrub. That's safe, and the message mentions a date. The README names only month columns.
+- `deid_watch.py:46`: the leak check's own test misses `3/14` and `3/14/'62`, which the de-identifier's test catches.
+
+## Round 1's Important findings
+
+- 1, a code column kept by hand: fixed. It's cleaned to codes only on the page and in the script, and the record says so.
+- 2, a Last, First name with a space, suffix, curly apostrophe or header word: the listed shapes are fixed. Finding 2 above is what's left.
+- 3, other date formats: the listed shapes are fixed. Finding 3 above is what's left.
+- 4, ordinary headers blocked: fixed for underscores, capitals, camel case, `City, State Zip` and a reprinted numbered header.
+- 5, Claim Adjustment Reason Code dropped: fixed, with `Claim Adj Reason Codes`, `Claim Reason Code` and `Payment Reason Code`.
+- 6, an age over 89 in a code column: fixed for a letter after the number. The first nit is the sex-first form.
+
+## Checked and fine
+
+- `python3 -m pytest -q`: 577 passed in 79 seconds, none skipped, the page tests included. That matches the pull request.
+- `python3 scripts/check_reviews.py` printed not ready, as it should while the verdict is changes needed.
+- Page against script: 1,500 random made-up files with odd headers, code cells and hand choices. 852 ran and 648 stopped, and every output file and every message was the same. The leak check raised on none of the 852.
+- Linked runs through the watched folder: `Enc#` and `Enc #` linked, no raw visit number reached the outbox or the log, and each key held only its own rows at mode 600. Two files led by `Claim Member #` weren't linked. When one of two files had no header row, it was blocked and the other kept codes of its own.
+- A report with its header printed again on page two passes the whole run.
+- The header messages are fixed text and quote no cell.
+- The diff, the review and the commit messages hold no client names, private repo names, local paths or email addresses.
+
+# Round 1, on f4cadf3b213794361f2361cb8273ab7d79738280 (changes needed)
 
 Round 1, December 23, 2026. The brief is `CLAUDE.md`, the de-identifier and watched-folder sections of `README.md`, and the four points in the review task. The rules are `.claude/agents/reviewer.md` and `reviews/README.md`, since this repo has no `AGENTS.md` or `REVIEW.md`. The diff touches nothing in `scripts/`, `.github/`, the reviewer file or `CLAUDE.md`. Every probe ran on made-up rows, in process or with a temporary root and outbox. Sample data.
 
-## Important
+### Important
 
 **1. Keeping a reason code column by hand now passes typed names straight through.** `deidentify.py:841` and `:757`, `deidentify.html:825` and `:769`.
 
@@ -47,7 +104,7 @@ Round 1, December 23, 2026. The brief is `CLAUDE.md`, the de-identifier and watc
 - The branch's own test covers `pt is 94 yo`, which is one keystroke away.
 - None of the code shapes the README lists (CO-16, PR 1, N290, MA130) ends in a letter, so dropping the trailing `[A-Z]?` from both patterns closes it.
 
-## Nit
+### Nit
 
 - `deidentify.py:424`: `HEADER_WORDS` has no charges, payments, adjustments, dates, payers or visit. `Month,Charges,Payments,Adjustments` and `Visit,Dates,Patients,Procedures,Payers,Charges,Payments` both stop as having no header row.
 - `deid_watch.py:141`: month columns (`Jan 26,Feb 26,Mar 26`) read as dates and block the run.
@@ -57,11 +114,11 @@ Round 1, December 23, 2026. The brief is `CLAUDE.md`, the de-identifier and watc
 - `deid_watch.py:529` and `README.md`: the link is on the first coded column, whatever it is. Two files led by `MRN` were linked by patient, and the report still called them visit codes. Two practices' files dropped together would also be linked wherever their numbers happen to match. Say so, and say to drop one practice's files at a time.
 - `deidentify.py:30`: one docstring line runs far past the file's line length.
 
-## Pre-existing
+### Pre-existing
 
 - `deidentify.py:763` and `deid_watch.py:542`: the shuffle behind every code, shared or not, comes from a 32-bit seed. Someone who could recognize the raw row order could in principle try every seed and recover that order, though not the visit numbers. I didn't attempt it. A shuffle from `secrets` would remove the question in the watched folder.
 
-## Checked and fine
+### Checked and fine
 
 - `python3 -m pytest -q`: 520 passed in 77 seconds, none skipped, the page tests included. That matches the pull request.
 - `python3 scripts/check_reviews.py` said this review was missing before it was written, as it should. It can't print ok while the verdict is changes needed.
