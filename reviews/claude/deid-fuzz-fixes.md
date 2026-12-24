@@ -1,32 +1,32 @@
-Verdict: changes needed
-Reviewed: f5fe57353a7a72187880cea30e016e03bc09e91f
+Verdict: changes needed (round 3, owner decides)
+Reviewed: ee766ea392dc59cf3cf934a05077ddd9603f865f
 
-Round 2, covering only what changed since 50939804ed7e98af6c25dcfb21a801ed7261aa56. Made-up data only.
+Round 3, covering only what changed since f5fe57353a7a72187880cea30e016e03bc09e91f. Made-up data only.
 
 ## Important
 
-- `deidentify.py:776` (read at `deidentify.py:342`), `deidentify.html:420` (read at `deidentify.html:412`), `deid_watch.py:150`: a CSV saved in the Windows character set is read as Latin-1, so its typographic punctuation lands in the control range this commit now deletes. The words on either side run together, in the name column or in a kept cell, and the name rules no longer match. The leak check deletes the same characters, so it misses it too. A made-up file run through the watched folder on this commit was released with a patient's name in a kept cell. On main and at round 1's commit the same file had the name replaced. Read those bytes as the punctuation they are, in the page and the script, so they still separate words, and add tests in that encoding with the punctuation in the name column and in a payer cell.
-- `deid_watch.py:141`: the leak check's cleaning can join two words. A character it removes may be the only thing between them, and the full-name check then sees one word and passes. For control, private-use and unassigned characters, round 1's commit and main both stopped these files. For some format characters main stopped them and round 1's commit already didn't. For private-use and unassigned characters the scrub doesn't clean them either, so the copy still holds both words. Have the leak check test names both ways, with such a character removed and with it read as a space, and fail on either. The scrub joins words the same way (`deidentify.py:783`, `deidentify.html:422`) and needs the same care. The tests only cover these characters inside a word, so add them between words.
+- `deidentify.py:889` with `deidentify.py:1126`, `deidentify.html:427` with `deidentify.html:1010`, `deid_watch.py:411`: the new both-ways reading covers only the names taken from the file's name columns. The date, phone, Social Security number and person-label rules still read a kept cell one way, with characters that show nothing taken out, so what stood on either side is joined and those rules can miss. The leak check's pattern tests read the copy, where the join is already made, so they miss it too. Five made-up files run through the watched folder were released with a full date, a phone number, a Social Security number shape or a labeled name in a payer cell, and the page gave the same copies. Main replaced the value in all five. The joining came in earlier on this branch and rounds 1 and 2 did not report this part of it, but it is still a step back from main. Have every rule for kept cells look at both readings, have the leak check's pattern tests do the same from the raw cell, and add tests with such characters beside digits and labels.
+- `deidentify.py:1126`, `deidentify.html:1010`: new in this commit. `hidden_names` puts [name] into the cell before the person-label rule runs. That rule expects a capitalized word after the label, so it no longer matches, and any further part of the name that isn't in the file's name columns stays. The leak check passes the copy. Round 2's commit replaced the whole labeled name in the same made-up file. Run the label rule first, or let it carry on past [name], and add a test.
 
 ## Nit
 
-- `deid_watch.py:138`: the leak check's list of ignorable marks leaves out the supplementary variation selectors (240 characters), which the page and the script do remove. If the scrub's cleaning failed, the leak check alone would miss a name split by one. Add the range and a case to `HIDDEN` (`tests/test_deidentify.py:1632`).
-- `deid_watch.py:58`, `deid_watch.py:59`: the leak check's month rule takes any digit beside a month word, and the scrub's takes only a day or a year. A procedure code just before the word "may" in a kept cell is left alone by the scrub and now fails the leak check, where round 1's commit passed it. It fails safe, but it blocks a correct copy.
-- `deidentify.py:171`, `deidentify.html:302`: a month word followed by a three to five digit number now becomes [date], so some codes and plan numbers after a word such as Oct (also a scan) or May go from a kept cell. Nothing leaks. Require the digits after the month to be a day from 1 to 31, or a year.
-- `deidentify.html:182`: the page says any date typed inside kept text is replaced. The README now says other ways of writing a date may not be caught, and the page should say so too.
+- `deidentify.py:171`, `deidentify.html:302`, `deid_watch.py:59`: the narrower month rule, which round 2 asked for, also lets go of a few real month-and-year and run-together date shapes that round 2's commit replaced. The leak check passes them. Main left the ones tried here too, so this is no worse than the live site, and the page now says not every way of writing a date is caught. One related shape is left by the scrub and stopped by the leak check, which fails safe but blocks the file.
+- `deidentify.py:787`, `deidentify.html:819`: `name_reading` copies its list of offsets at every step, so its work grows with about the cube of the number of such characters inside one word. One made-up cell with 3,000 of them took the script 12 seconds. Keep a pointer back to the earlier step instead, or cap the count.
+- `README.md:153`: true for names from the name columns, but it should say the other rules read one way for as long as they do.
+- `deidentify.html:785`: the comment describing `readings` sits above `readAt`, and the one on `nameReading` leaves out its `most` option.
 
-## Round 1's findings
+## Round 2's findings
 
-- Dates: fixed. Every listed shape goes from the script and the page, and the leak check catches each one alone.
-- Check 12: fixed, and round 1's file is a test.
-- Characters that show nothing: the class is covered inside a word, except for the first nit, but the fix brought in the two Important findings above.
-- Both nits and the pre-existing line-fit wording: fixed.
+- Windows character set: fixed. The table matches Windows-1252 for all 256 bytes, with the five unused ones left as control characters, in the script and the page.
+- Characters between two words: fixed for names from the file's name columns, in the scrub and in the leak check alone. The other rules are the first Important finding above.
+- Variation selectors, the leak check's month rule, codes after a month word and the page's date wording: fixed, apart from the month shapes in the first nit.
 
 ## Checked
 
-- Tests: `tests/test_deidentify.py tests/test_deid_watch.py` 779 passed; `tests/test_page.py tests/test_cli.py tests/test_anesthesia.py` 35 passed; `tests/test_pnl_normalizer.py` 59 passed. Nothing skipped.
-- Page and script: 300 made-up files (mixed dates, names, codes and odd characters, in UTF-8, UTF-16 and the Windows set) gave the same files. The two cleaning lists treat every code point outside the surrogate range alike.
-- Kept values: CO-16 N290, NDC numbers, ICD codes, bare code lists and one-digit version numbers stay as written, and an IP address still reads as one number. A dotted number with a two-digit end can now read as a date.
-- Page at 1280 and 390 px: the sample workbook ran with both dated payer cells replaced, no sideways scroll and no request but the page itself. The headerless sample, a damaged workbook and a wrong workbook stopped with the fixed messages.
-- Watched folder in temporary folders: the sample passed as CSV and as a workbook, the headerless copy left only a blocked report naming the header problem, and two copies moved in together both said the visit codes are shared.
+- Tests: `tests/test_deidentify.py tests/test_deid_watch.py` 887 passed; `tests/test_page.py tests/test_cli.py tests/test_anesthesia.py` 35 passed; `tests/test_pnl_normalizer.py` 59 passed. Nothing skipped.
+- Page and script: 400 made-up files, in UTF-8 and the Windows set, with and without such characters, accents and letters outside the basic range, gave the same files every time, with no request.
+- Correct copies: 200 made-up payment and denial files without such characters, half with a name column, gave the same files as round 2's commit and all passed the leak check. In the 400-file run, no file without a name column was blocked, and 4 heavily sprinkled files with one were.
+- Speed: 50,000 lines took about 4 seconds to scrub and 33 to check, against 4 and 31 at round 2. With such characters in every name and payer cell, 7 and 36.
+- Page at 1280 and 390 px: no sideways scroll and no request to any other address. The sample workbook's copy holds both new payer rows as expected, and the headerless sample stopped with the fixed message. Damaged and wrong files were checked through the tests only.
+- Watched folder in temporary folders: the sample passed, the headerless copy left only a blocked report naming the header problem, and two copies moved in together both said the visit codes are shared.
 - The sample rebuilds to the committed files. The diff touches nothing in `scripts/`, `.github/` or the review rules.
