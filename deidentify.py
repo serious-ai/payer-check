@@ -29,8 +29,9 @@ header, then checked by its contents:
     Code, Remark Codes, Rsn Cds/Remarks) holds codes, not text: it stays, and every word in a cell that isn't shaped
     like a code (CO-16, N290, MA130) is removed, and bare numbers go too in a cell that had other words. A column it
     doesn't otherwise recognize stays when every filled cell
-    is yes, no, y, n, true, false, open or closed (Still open?), or a few status words with no digit, each cell holding
-    a word no name uses (Open Balance, Not in Ins Aging, Partially Paid), or On Hold, Past Due or N/A. Any other column the header rules keep drops as free text too
+    is yes, no, y, n, true, false, open or closed (Still open?), or when every filled cell is a few status words with no
+    digit from a fixed list, with at least one word that isn't on the US Census name lists (Open Balance, Not in Ins
+    Aging, Partially Paid), or a fixed phrase (On Hold, Past Due, N/A, Zero Balance). A yes or no beside them drops it. Any other column the header rules keep drops as free text too
     when at least half its cells read as typed in lowercase (and, in a payer or provider column, most cells differ),
     or from 20 rows when most of its cells differ and average over 25 characters.
   - Amounts, codes, payer and provider names are kept. Any dates, phone numbers, emails or long numbers typed inside
@@ -100,23 +101,26 @@ CODE_HEAD = W('code codes cd cds carc rarc')                  # beside a reason 
 CODES_ONLY = 'reason or remark codes, other words removed'
 FLAG_VALUES = W('yes no y n true false open closed')        # a column of these alone holds nothing about the patient
 FLAG = 'a yes or no flag'
-# A status column (Still open?: Open Balance, Not in Ins Aging). Each cell holds a word no name uses (STATUS_WORDS); the
-# joining words (STATUS_JOINS) can be names (In, On, Due, Past), so they never stand alone. Up to six words, no digit.
-STATUS_WORDS = W('open closed balance aging aged paid unpaid pending denied appeal appealed settled active inactive void voided outstanding resolved unresolved submitted resubmitted rejected accepted billed unbilled adjusted processed process review reviewed zero writeoff write completed complete insurance partially')
-STATUS_JOINS = W('not in ins on hold due past current full partial none no yes off')
-STATUS_PHRASES = {'on hold', 'past due', 'n/a'}
+# A status column (Still open?: Open Balance, Not in Ins Aging): up to six words, no digit. Each cell is a whole phrase
+# (STATUS_PHRASES) or holds a STATUS_WORDS word, none of them in the US Census surname lists (1990, 2000) or given-name
+# lists (1990). STATUS_JOINS words can be names (In, Due, Balance, Zero), so they never make a cell alone, and yes, no,
+# y, n, true and false alone are flags, not status words: a column mixing them with status words drops.
+STATUS_WORDS = W('open closed aging aged paid unpaid pending denied appeal appealed settled active inactive voided outstanding resolved unresolved submitted resubmitted rebilled rejected accepted billed unbilled adjusted processed review reviewed writeoff written completed complete insurance partially collections')
+STATUS_JOINS = W('not in ins on hold due past current full partial none no yes off balance void process zero write under')
+STATUS_PHRASES = {'on hold', 'past due', 'n/a', 'zero balance', 'no balance', 'balance due', 'past due balance', 'in process', 'write off', 'write-off', 'patient balance'}
 STATUS = 'status words only, such as Open Balance'
 STATUS_CELL = re.compile(r'[A-Za-z]+(?:[ /&-]+[A-Za-z]+){0,5}\.?')
 
 
 def status_cell(v):
     v = v.strip(' \t\r\n')
-    low = v.lower()
-    if low in FLAG_VALUES or re.sub(' +', ' ', low) in STATUS_PHRASES:
-        return True
     if not STATUS_CELL.fullmatch(v):
         return False
-    ws = re.split(r'[ /&-]+', low.rstrip('.'))
+    low = v.lower()
+    low = re.sub(' *([/-]) *', r'\1', re.sub(' +', ' ', low[:-1] if low.endswith('.') else low))
+    if low in STATUS_PHRASES:
+        return True
+    ws = re.split(r'[ /&-]+', low)
     return all(w in STATUS_WORDS or w in STATUS_JOINS for w in ws) and any(w in STATUS_WORDS for w in ws)
 
 
@@ -786,9 +790,11 @@ def run(filename, data, overrides=None, seed=None, visit_map=None):
                 action, reason = 'year', 'holds dates'
             elif reason in ('not recognized', 'a date part finer than the year'):
                 reason = 'holds dates of an unknown kind, which could be birth dates (set to Year only if not)'
-        if (action, reason) == ('drop', 'not recognized') and filled and all(
-                c[1] is None and status_cell(c[0]) for c in filled):
-            action, reason = 'keep', FLAG if all(c[0].strip(' \t\r\n').lower() in FLAG_VALUES for c in filled) else STATUS
+        if (action, reason) == ('drop', 'not recognized') and filled and all(c[1] is None for c in filled):
+            if all(c[0].strip(' \t\r\n').lower() in FLAG_VALUES for c in filled):
+                action, reason = 'keep', FLAG
+            elif all(status_cell(c[0]) for c in filled):
+                action, reason = 'keep', STATUS
         if action == 'keep' and reason not in (CODES_ONLY, FLAG, STATUS):         # a flag or status word is not typed text
             texts = [c[0] for c in filled if not NUMBER.match(c[0].strip())]
             varied = 2 * len(set(texts)) > len(texts)

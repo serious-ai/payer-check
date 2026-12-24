@@ -538,6 +538,7 @@ def test_a_status_word_column_passes_the_leak_check_and_the_note_beside_it_goes(
     assert 'Not in Ins Aging' in deid and 'Open Balance' in deid
     assert 'Zorvia' not in deid and 'Quellwright' not in deid and 'called' not in deid
 
+
 def test_a_word_left_in_a_reason_code_column_is_caught(monkeypatch):
     data = denial_rows()
     monkeypatch.setattr(di, 'codes_only', lambda text, counts: text)
