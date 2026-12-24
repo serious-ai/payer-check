@@ -400,7 +400,8 @@ def leak_check(name, data, deid_csv, record=None, seed=None, visit_map=None):
     lines = [r for r in every if is_data(r)]
     if lines and (coded or dated) and 10 * sum(1 for r in lines if visit_or_date(r)) >= 9 * len(lines):
         lines = [r for r in lines if visit_or_date(r)]       # nearly every line has one, so a line without is a footer
-    footers = [r for r in every if not any(r is x for x in lines)]
+    in_lines = {id(x) for x in lines}                        # by identity, in one pass rather than one per line
+    footers = [r for r in every if id(r) not in in_lines]
     body = lines
     paid = [i for i, h in enumerate(rh) if AMOUNT_ANYWHERE.search(h)]
     checks = []
