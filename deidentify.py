@@ -4,12 +4,15 @@ on the practice's own computer.
 
     python3 deidentify.py "CPT Payment Report.xlsx" --out deidentified
 
-Reads a CSV or an Excel (.xlsx) export and writes three files:
+Reads a CSV or an Excel (.xlsx) export (its first visible sheet) and writes three files:
   <label>-deidentified.csv     the copy that can be shared
   <label>-deid-record.txt      what was done to every row and column, and the 18 Safe Harbor identifiers checked
   <label>-visit-code-key.csv   original numbers and their visit codes. Keep it at the practice, never send it.
 <label> keeps only words from a fixed list (cpt, payment, report and the like), or is export, and the record leaves
-out the file and sheet names, since either can hold a patient's name.
+out the file and sheet names, since either can hold a patient's name. It stops, quoting no cell, when the file can't be
+read, when the row it would take as the headers reads like a line of data, or when a CSV line has more filled cells
+than the header row, since its values could sit under the wrong headers. A copy of the header row printed again
+further down is left out and counted.
 
 Lines with only one cell filled are left out, and so are lines that fill fewer than half of the columns more than
 half the lines fill: totals and footers. When nine in ten of the other lines have a visit number with no space in it
@@ -61,7 +64,7 @@ import argparse, csv, datetime, io, math, re, secrets, sys, unicodedata, zipfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-VERSION = '0.5.1'
+VERSION = '0.5.2'
 
 # ---------- header words ----------
 W = lambda s: set(s.split())
@@ -164,7 +167,11 @@ NUMBER = re.compile(r'^-?\$?[0-9,]*\.?[0-9]+$')
 A = re.ASCII
 MON = r'(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?'
 DATES_IN_TEXT = (r'\b' + MON + r' [0-9]{1,2}(?:st|nd|rd|th)?,? [0-9]{4}\b'        # Mar 4, 2026
-                 r'|\b[0-9]{1,2}[- ]' + MON + r'[- ,]+(?:[0-9]{4}|[0-9]{2})\b'      # 4-Mar-2026
+                 r'|\b[0-9]{1,2}(?:st|nd|rd|th)?[- ]' + MON + r'[- ,]+(?:[0-9]{4}|[0-9]{2})\b'   # 4-Mar-2026, 4th March 2026
+                 r'|\b[0-9]{1,2}' + MON + r'(?:[0-9]{4}|[0-9]{2})\b'                 # 4MAR2026
+                 r'|\b' + MON + r'-[0-9]{1,2}-(?:[0-9]{4}|[0-9]{2})\b'               # Mar-4-2026
+                 r'|\b[0-9]{1,2}\.[0-9]{1,2}\.(?:19|20)[0-9]{2}\b|\b[0-9]{1,2} [0-9]{1,2} (?:19|20)[0-9]{2}\b'   # 3.4.2026
+                 r'|\b(?:19|20)[0-9]{2}\.[0-9]{1,2}\.[0-9]{1,2}\b'                   # 2026.03.04
                  r'|\b[0-9]{1,2}[/-][0-9]{1,2}[/-](?:[0-9]{4}|[0-9]{2})\b'          # 03/04/2026
                  r'|\b[0-9]{4}[/-][0-9]{1,2}[/-][0-9]{1,2}\b'                      # 2026-03-04, 2026/03/04
                  r'|\b' + MON + r' [0-9]{1,2}(?:st|nd|rd|th)?\b'                   # Mar 4
@@ -185,7 +192,7 @@ INLINE = ((re.compile(r'[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}', A), '[e
           (re.compile(STREET, A | re.I), '[address]', 'street addresses'),
           (re.compile(DATES_IN_TEXT, A | re.I), '[date]', 'dates'),
           (re.compile(r'\b[0-9]{1,3}(?:\.[0-9]{1,3}){3}\b', A), '[number]', 'IP addresses'),
-          (re.compile(r'\b[0-9]{6,}\b', A), '[number]', 'long numbers'))
+          (re.compile(r'(?<![0-9])[0-9]{6,}(?![0-9])', A), '[number]', 'long numbers'))   # beside letters too (M1234567)
 
 
 LETTER = r'A-Za-z\u00C0-\u00D6\u00D8-\u00F6\u00F8-\u024F'             # the Latin alphabet, accents included
@@ -310,12 +317,22 @@ def parse_date(cell):
 
 
 # ---------- readers: rows of (text, date or None) ----------
+csv.field_size_limit(2 ** 31 - 1)          # a long cell is read whole, as the page reads it
+
+
 def read_csv(data):
+    """Comma-separated text: UTF-16 with its byte order mark (as some Windows tools save a CSV), else UTF-8, else Latin-1."""
     try:
-        text = data.decode('utf-8-sig')
-    except UnicodeDecodeError:
-        text = data.decode('latin-1')
-    return [[(v, None) for v in r] for r in csv.reader(io.StringIO(text, newline=''))]
+        if data[:2] in (b'\xff\xfe', b'\xfe\xff'):
+            text = data.decode('utf-16')
+        else:
+            try:
+                text = data.decode('utf-8-sig')
+            except UnicodeDecodeError:
+                text = data.decode('latin-1')
+        return [[(v, None) for v in r] for r in csv.reader(io.StringIO(text, newline=''))]
+    except (UnicodeDecodeError, csv.Error):
+        raise Stopped(UNREADABLE) from None
 
 
 BUILTIN_DATE_FMTS = set(range(14, 23)) | set(range(27, 37)) | set(range(45, 48)) | set(range(50, 59))
@@ -368,6 +385,7 @@ def read_xlsx(data):
         if local(el.tag) == 'workbookPr' and el.get('date1904') in ('1', 'true'):
             epoch = datetime.date(1904, 1, 1)
     sheets = [el for el in wb.iter() if local(el.tag) == 'sheet']
+    sheets = [el for el in sheets if el.get('state') not in ('hidden', 'veryHidden')] or sheets   # the first one shown
     rid = next(v for k, v in sheets[0].attrib.items() if local(k) == 'id')
     rels = ET.fromstring(z.read('xl/_rels/workbook.xml.rels'))
     target = next(el.get('Target') for el in rels.iter() if el.get('Id') == rid)
@@ -393,11 +411,16 @@ def read_xlsx(data):
         for c in row:
             if local(c.tag) != 'c':
                 continue
-            i = col_index(c.get('r')) if c.get('r') else nxt
+            ref = (c.get('r') or '').upper()
+            i = col_index(ref) if re.match('[A-Z]', ref) else nxt
+            if i > 16383:                                  # past column XFD, the last one Excel has
+                raise ValueError('column out of range')
             nxt = i + 1
             t, s = c.get('t'), int(c.get('s') or 0)
             v = next((x.text or '' for x in c if local(x.tag) == 'v'), '')
             if t == 's':
+                if v != '' and not (re.fullmatch('[0-9]+', v) and int(v) < len(strings)):
+                    raise ValueError('no such shared string')
                 val = (strings[int(v)] if v != '' else '', None)
             elif t == 'inlineStr':
                 val = (next((rich_text(x) for x in c if local(x.tag) == 'is'), ''), None)
@@ -405,11 +428,13 @@ def read_xlsx(data):
                 val = (v, epoch + datetime.timedelta(days=math.floor(float(v))))
             elif t == 'b':
                 val = ('TRUE' if v == '1' else 'FALSE', None)
+            elif t in (None, 'n') and re.fullmatch('-?[0-9]+[.]0', v):
+                val = (v.split('.')[0], None)                # a whole number written 99214.0 reads as 99214
             else:
                 val = (v, None)
-            while len(out) < i:
+            while len(out) <= i:
                 out.append(('', None))
-            out.append(val)
+            out[i] = val                                    # by its column letter, wherever it sits in the row
         rows.append(out)
     return rows, sheets[0].get('name') or 'Sheet1'
 
@@ -441,21 +466,43 @@ def is_blank(cell):
     return cell[0].strip() == '' and cell[1] is None
 
 
-class NoHeaderRow(ValueError):
+class Stopped(ValueError):
+    """The file can't be scrubbed as it is. The message is one of the fixed texts below, or EXTRA_CELLS with a row
+    number, and quotes no cell."""
+
+
+class NoHeaderRow(Stopped):
     """The row taken as the column headers reads as a line of data. Its message quotes no cell."""
 
 
 NO_HEADER_FOUND = "couldn't find the row of column headers in the first 30 rows"
 NO_HEADER = ("the first full row doesn't read as column names (it holds a date, a long number, a name or a value "
-             "repeated below it, or no word such as Date, Amt, Payer or Code). If the file has no header row, add a row "
-             "of column names above the first line and run it again")
-# A word that names a column. A real export's header row holds at least one; a patient's line rarely does.
+             "repeated below it, or too few words that name a column, such as Date, Amt, Payer or Code). If the file "
+             "has no header row, add a row of column names above the first line and run it again")
+NO_ROWS = 'the file has no rows'
+UNREADABLE = ("the file couldn't be read as an Excel (.xlsx) or CSV file. It may be damaged, password-protected or "
+              "saved in another format: open it in Excel, save it again as .xlsx or .csv, and run it again")
+EXTRA_CELLS = ("row %d of the file has more cells than the header row, so its values may sit under the wrong column "
+               "names (a comma inside a name or note needs quotes around the value). Export or save the file again "
+               "and run it again")
+STOPS = (NO_HEADER, NO_HEADER_FOUND, NO_ROWS, UNREADABLE)
+
+
+def stop_text(e):
+    """The message of a Stopped error, checked: one of the fixed texts or EXTRA_CELLS with a row number, else the
+    text for no header row. Nothing else is ever printed, since a reader's own error can quote a cell."""
+    s = str(e)
+    if s in STOPS or re.fullmatch(re.escape(EXTRA_CELLS).replace('%d', '[0-9]+'), s):
+        return s
+    return NO_HEADER_FOUND
+# A word that names a column. A real export's header row holds several; a patient's line rarely does.
 HEADER_WORDS = W('amt amount amounts date dates dt dos name nm payer payers payor cpt hcpcs code codes cd cds desc descr '
                  'description charges payments adjustments procedures visits '
                  'id num number nbr enc encounter acct account type status bal balance qty units unit dx diag diagnosis '
                  'pos modifier mod svc service proc procedure ins insurance carrier patient pt mrn claim tran transaction '
                  'rendering referring prov provider loc location facility dept remark remarks reason rsn price fee charge '
-                 'chg allowed alwd aprv adj ded copay coins dob ssn phone address city zip email sex gender age')
+                 'chg allowed alwd aprv adj ded copay coins dob ssn phone address city zip email sex gender age '
+                 'notes note comment comments memo contact responsible relationship language activity')
 PERSONAL = re.compile(r'[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}|(?:^|[^0-9])[0-9]{3}-[0-9]{2}-[0-9]{4}(?![0-9])'
                       r'|(?:\([0-9]{3}\) ?|(?:^|[^0-9])[0-9]{3}[-. ])[0-9]{3}[-. ][0-9]{4}(?![0-9])')
 NAME_PARTS = W('primary secondary tertiary state st suffix gender sex seq sequence other')   # Payer Name, Primary
@@ -485,11 +532,12 @@ def data_like(rows, h):
     """True when the row taken as the column headers reads as a patient's line: a cell holding a date in any written
     shape, five or more digits in a row, an email, phone, Social Security number or street address shape, or a comma or semicolon
     with a word no header rule knows (Last, First and City, State Zip are headers; Day, Priya is not); a
-    cell whose value turns up again in its own column below (a header repeated on each page doesn't count); or no
-    cell holding a word that names a column (HEADER_WORDS)."""
+    cell whose value turns up again in its own column below (a header repeated on each page doesn't count); or fewer
+    than two of its cells, or fewer than half of those with a letter in them, holding a word that names a column
+    (HEADER_WORDS), since a patient's line can hold one such word, like claim, among names and plan names."""
     head = trimmed(rows[h])
     below = [r for r in rows[h + 1:] if trimmed(r) != head]
-    named = False
+    named = 0
     for i, v in enumerate(head):
         if not v:
             continue
@@ -499,8 +547,8 @@ def data_like(rows, h):
                 or any(i < len(r) and r[i][0].strip() == v for r in below)):
             return True
         if set(tokens(v)) & HEADER_WORDS:
-            named = True
-    return not named
+            named += 1
+    return named < 2 or 2 * named < sum(1 for v in head if any(ch.isalpha() for ch in v))
 
 
 def find_header(rows):
@@ -710,15 +758,55 @@ SECOND_DATE = ('a second date. The days column carries the gap, and this year be
                'down the service date')
 
 
-def parse(data):
-    """The file read into (sheet name, header row index, headers, data lines, number of lines left out)."""
+# Characters that show nothing (a zero-width space, a soft hyphen, a direction mark, a byte order mark) are taken out
+# of every cell, so one inside a name can't hide it from the name checks, and other kinds of space read as a space.
+HIDDEN_CHARS = re.compile('[\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\ufeff\ufff9-\ufffb]')
+ODD_SPACES = re.compile('[\x1c-\x1f\x85\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]')
+
+
+def clean(v):
+    return ODD_SPACES.sub(' ', HIDDEN_CHARS.sub('', v))
+
+
+def read_rows(data):
+    """(rows, sheet name) from an Excel file, (rows, None) from a CSV, every cell cleaned. A file the reader can't
+    read stops with UNREADABLE, which quotes nothing from it, since a parser's own error can quote a cell."""
     if data[:2] == b'PK':
-        rows, sheet = read_xlsx(data)
+        try:
+            rows, sheet = read_xlsx(data)
+        except Exception:
+            raise Stopped(UNREADABLE) from None
     else:
         rows, sheet = read_csv(data), None
+    return [[(clean(v), d) for v, d in r] for r in rows], sheet
+
+
+def code_value(v):
+    """A value as it is coded: trimmed, and a whole number without a trailing .0, so 12345 from one export and
+    12345.0 from a copy saved by another program get one code."""
+    v = v.strip()
+    return v.split('.')[0] if re.fullmatch('-?[0-9]+[.]0', v) else v
+
+
+def wide_row(rows, h):
+    """The number (from 1) of the first CSV row under the header row with a filled cell past the header row's last
+    cell, or None. A CSV cell has no column letter, so a comma left unquoted shifts the rest of its row."""
+    for k in range(h + 1, len(rows)):
+        if any(not is_blank(c) for c in rows[k][len(rows[h]):]):
+            return k + 1
+    return None
+
+
+def parse(data):
+    """The file read into (sheet name, header row index, headers, data lines, number of lines left out, number of
+    copies of the header row left out)."""
+    rows, sheet = read_rows(data)
     if not rows:
-        raise ValueError('the file has no rows')
+        raise Stopped(NO_ROWS)
     h = find_header(rows)
+    k = wide_row(rows, h) if sheet is None else None
+    if k:
+        raise Stopped(EXTRA_CELLS % k)
     width = max(len(r) for r in rows)
     headers, seen = [], {}
     for i in range(width):
@@ -728,6 +816,9 @@ def parse(data):
         headers.append(name if seen[name] == 1 else '%s (%d)' % (name, seen[name]))
     body = [r + [('', None)] * (width - len(r)) for r in rows[h + 1:]]
     body = [r for r in body if not all(is_blank(c) for c in r)]
+    head = trimmed(rows[h])
+    copies = sum(1 for r in body if trimmed(r) == head)        # the header printed again on a later page
+    body = [r for r in body if trimmed(r) != head]
     main = main_columns(body)
     lines = [r for r in body if data_row(r, main)]
     codes = [i for i, n in enumerate(headers) if classify(n)[0] == 'code']
@@ -735,19 +826,19 @@ def parse(data):
     if lines and (codes or dates) and 10 * sum(1 for r in lines if anchored(r, codes, dates)) >= 9 * len(lines):
         lines = [r for r in lines if anchored(r, codes, dates)]   # nearly every line has one, so a line without is a footer
     footers, body = len(body) - len(lines), lines
-    return sheet, h, headers, body, footers
+    return sheet, h, headers, body, footers, copies
 
 
 def visit_values(data):
     """The header of the file's first coded column (its visit or encounter number) and that column's distinct raw
     values in file order, or (None, []) when it has none. The watched folder uses it to give files scrubbed in one run
     the same visit codes."""
-    sheet, h, headers, body, footers = parse(data)
+    sheet, h, headers, body, footers, copies = parse(data)
     for i, n in enumerate(headers):
         if classify(n)[0] == 'code':
             seen, out = set(), []
             for r in body:
-                v = r[i][0].strip()
+                v = code_value(r[i][0])
                 if v and v not in seen:
                     seen.add(v)
                     out.append(v)
@@ -778,7 +869,7 @@ def run(filename, data, overrides=None, seed=None, visit_map=None):
     shared_visit_map, codes the first coded column for several files alike (the watched folder only)."""
     overrides = overrides or {}
     stem = safe_label(re.sub(r'\.(csv|xlsx|txt)$', '', Path(filename).name, flags=re.I))
-    sheet, h, headers, body, footers = parse(data)
+    sheet, h, headers, body, footers, copies = parse(data)
 
     cols = []
     for i, name in enumerate(headers):
@@ -822,7 +913,7 @@ def run(filename, data, overrides=None, seed=None, visit_map=None):
         distinct = []
         known = set()
         for r in body:
-            v = r[c['i']][0].strip()
+            v = code_value(r[c['i']][0])
             if v and v not in known:
                 known.add(v)
                 distinct.append(v)
@@ -864,10 +955,10 @@ def run(filename, data, overrides=None, seed=None, visit_map=None):
         every = [w for i in name_cols for w in words_of(r[i][0]) if len(w) >= 2]
         names |= set(every)
         ws = [w for i in name_cols for w in counted_words(r[i][0])]   # First Name and Last Name pair up across columns
-        if len(set(ws)) >= 2:
-            pairs |= {(a, b) for a in ws for b in ws if a != b}
+        if len(set(ws)) >= 2:                           # each distinct word once, so a long cell stays quick
+            pairs |= {(a, b) for a in set(ws) for b in set(ws) if a != b}
         else:                                           # too few counted words (Van Zorvia): pair all but two joining words
-            pairs |= {(a, b) for a in every for b in every if a != b and not (a in CONNECTORS and b in CONNECTORS)}
+            pairs |= {(a, b) for a in set(every) for b in set(every) if a != b and not (a in CONNECTORS and b in CONNECTORS)}
     for idx, r in enumerate(body):
         out = []
         for c in cols:
@@ -876,7 +967,7 @@ def run(filename, data, overrides=None, seed=None, visit_map=None):
                 continue
             v = cell[0]
             if a == 'code':
-                v = c['map'].get(v.strip(), '')
+                v = c['map'].get(code_value(v), '')
             elif a == 'year':
                 d = parse_date(cell)
                 if d is None and not is_blank(cell):
@@ -903,7 +994,7 @@ def run(filename, data, overrides=None, seed=None, visit_map=None):
                 out.append('')
                 missing_days += 1
         first = next((c for c in cols if c['action'] == 'code'), None)
-        rank = first['rank'].get(r[first['i']][0].strip(), -1) if first else None
+        rank = first['rank'].get(code_value(r[first['i']][0]), -1) if first else None
         out_rows.append((rank, idx, out))
     if any(c['action'] == 'code' for c in cols):
         out_rows.sort(key=lambda x: (x[0], x[1]))
@@ -914,7 +1005,7 @@ def run(filename, data, overrides=None, seed=None, visit_map=None):
     out_headers = [c['name'] for c in cols if c['action'] != 'drop'] + ([derived] if derived else [])
     files = {
         stem + '-deidentified.csv': to_csv([out_headers] + [o for _, _, o in out_rows]),
-        stem + '-deid-record.txt': record(sheet, h, footers, body, cols, derived, missing_days, inline, unreadable),
+        stem + '-deid-record.txt': record(sheet, h, footers, copies, body, cols, derived, missing_days, inline, unreadable),
         stem + '-visit-code-key.csv': to_csv([['column', 'original value', 'visit code']] +
                                              sorted([list(k) for k in key_rows], key=lambda k: (k[0], k[2]))),
     }
@@ -931,17 +1022,18 @@ def plural(n, one, many=None):
     return '%s %s' % (format(n, ','), one if n == 1 else (many or one + 's'))
 
 
-def record(sheet, h, footers, body, cols, derived, missing_days, inline, unreadable):
+def record(sheet, h, footers, copies, body, cols, derived, missing_days, inline, unreadable):
     has_names = any(c['named'] for c in cols)
     L = ['De-identification record', '',
          'Tool: Serious AI de-identifier v%s. It runs on the computer it is opened on, and nothing is uploaded.' % VERSION,
          'Method: HIPAA Safe Harbor, 45 CFR 164.514(b)(2).',
-         ('Input: an Excel (.xlsx) file, its first sheet. The file and sheet names are left out of these files, since '
+         ('Input: an Excel (.xlsx) file, its first visible sheet. The file and sheet names are left out of these files, since '
           'either can hold a patient\'s name.' if sheet is not None else 'Input: a CSV file. Its name is left out of '
           'these files, since a file name can hold a patient\'s name.'),
-         'Rows: %s, under the header row. %s above it left out (report titles).%s' % (
+         'Rows: %s, under the header row. %s above it left out (report titles).%s%s' % (
              format(len(body), ','), plural(h, 'row'), ' %s under it left out (%s).' % (plural(footers, 'row'), FOOTER)
-             if footers else ''),
+             if footers else '', ' %s of the header row left out (the header printed again further down).'
+             % plural(copies, 'copy', 'copies') if copies else ''),
          '', 'Column by column']
     for c in cols:
         a, n = c['action'], c['name']
@@ -1046,7 +1138,16 @@ def main(argv=None):
     args = ap.parse_args(argv)
     overrides = {c: a for a in ('keep', 'drop', 'code', 'year') for c in getattr(args, a)}
     path = Path(args.file)
-    files = run(path.name, path.read_bytes(), overrides, args.seed)
+    data = path.read_bytes()
+    try:
+        files = run(path.name, data, overrides, args.seed)
+    except Stopped as e:
+        print('Stopped: %s. Nothing was written.' % stop_text(e), file=sys.stderr)
+        return 1
+    except Exception as e:      # never print the error's own text: a reader's error can quote a cell
+        print("Stopped: the de-identifier hit an error it doesn't expect (%s). Nothing was written." % type(e).__name__,
+              file=sys.stderr)
+        return 1
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     for name, text in files.items():

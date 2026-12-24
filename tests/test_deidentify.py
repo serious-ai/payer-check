@@ -63,6 +63,8 @@ def test_sample_meets_safe_harbor():
     for gone in ('Patient Name', 'Notes', 'Pt Phone', 'Remark', 'Sv It Desc'):
         assert gone not in head
     assert 'SAMPLE PATIENT' not in text and 'SMP' not in text and '(805)' not in text and '805-555' not in text
+    payers = {r[head.index('Payer Name')] for r in rows}
+    assert {'SAMPLE PLAN D EFF [date]', 'SAMPLE PLAN C MBR M[number]'} <= payers and '2048193' not in text and 'JAN2026' not in text
     encs = set(re.findall(r'\b441[0-9]{4}\b', original))
     assert encs and not any(e in text for e in encs), 'an encounter number survived'
     assert not re.search(r'[0-9]{1,2}/[0-9]{1,2}/[0-9]{2,4}', text), 'a full date survived'
@@ -131,7 +133,7 @@ def test_nextgen_report_as_is():
 def test_excel_and_csv_give_the_same_copy():
     a, b = outputs(SAMPLE_CSV), outputs(SAMPLE_XLSX)
     assert pick(a, '-deidentified.csv') == pick(b, '-deidentified.csv')
-    assert 'Input: an Excel (.xlsx) file, its first sheet.' in pick(b, '-deid-record.txt')
+    assert 'Input: an Excel (.xlsx) file, its first visible sheet.' in pick(b, '-deid-record.txt')
     assert 'CPT Payment Report' not in pick(b, '-deid-record.txt'), 'the sheet name stays out of the record'
 
 
@@ -499,7 +501,7 @@ def test_21_file_and_sheet_names_stay_out_of_the_outputs():
     g = di.run('Zorvia statement.xlsx', _xlsx_with_sheet('QUELLWRIGHT Z'), None, 3)
     assert sorted(g) == ['export-deid-record.txt', 'export-deidentified.csv', 'export-visit-code-key.csv']
     assert not re.search('QUELLWRIGHT|ZORVIA', ''.join(g.values()), re.I)
-    assert 'Input: an Excel (.xlsx) file, its first sheet.' in pick(g, '-deid-record.txt')
+    assert 'Input: an Excel (.xlsx) file, its first visible sheet.' in pick(g, '-deid-record.txt')
     assert 'Input: a CSV file.' in pick(f, '-deid-record.txt')
 
 
@@ -751,9 +753,15 @@ def test_a_status_word_column_stays_and_says_so():
     assert '- Worked?: kept (status words only, such as Open Balance).' in rec
 
 
+def test_an_odd_space_in_a_status_cell_reads_as_a_space():
+    name, data = status_file(['Open Balance', 'Pending\u00a0Review', 'Not in Ins Aging', 'Open Balance'])
+    out = table(pick(di.run(name, data, None, 5), '-deidentified.csv'))
+    assert 'Pending Review' in {r[out[0].index('Still open?')] for r in out[1:]}
+
+
 @pytest.mark.parametrize('cell', ['Open Balance Quorvel', 'Quorvel Priya', 'Paid 3/14', 'Open Balance 805',
                                   'Not in Ins Aging per Zorvia', 'open open open open open open open', 'Open, Balance',
-                                  'Pat', 'Open Balance (JJ)', 'Pending\u00a0Review', 'Bal', 'N Bal', 'In Bal', 'N Y',
+                                  'Pat', 'Open Balance (JJ)', 'Pending\u00a0Quorvel', 'Bal', 'N Bal', 'In Bal', 'N Y',
                                   'Hold', 'Due Past', 'In', 'On', 'Past Due Quorvel', 'Balance', 'Void', 'Zero', 'Write',
                                   'Process', 'Patient', 'In Balance', 'No Zero', 'Zero Write', 'No', 'Yes', 'True', 'N',
                                   'Balance Quorvel', 'Zero Balance Quorvel', 'N/A Priya', 'On Hold..'])
@@ -1328,39 +1336,43 @@ def headerless(first, rows=12):
     return ('\n'.join(lines) + '\n').encode()
 
 
-NO_HEADER_CASES = {     # each line but the last two holds a word that names a column (claim), so only its own rule stops it
-    'a date': 'Quorvel Priya,X1,01/14/2026,Insurance claim,Sample Plan B,Pending',
-    'a long number': 'Quorvel Priya,A100200,Jan,Insurance claim,Sample Plan B,Pending',
-    'a value repeated below': 'Quorvel Priya,X1,Jan,Insurance claim,SAMPLE PLAN A,Paid',
-    'a Last, First name': '"Quorvel, Priya",X1,Jan,Insurance claim,Sample Plan B,Pending',
-    'a phone number': 'Quorvel Priya,805-555-0101,Jan,Insurance claim,Sample Plan B,Pending',
-    'a two-word last name': '"De La Quorvel, Priya",X1,Jan,Insurance claim,Sample Plan B,Pending',
-    'a suffix': '"Quorvel Jr., Priya",X1,Jan,Insurance claim,Sample Plan B,Pending',
-    'a curly apostrophe': '"O\u2019Quorvel, Priya",X1,Jan,Insurance claim,Sample Plan B,Pending',
-    'a surname that is a header word': '"Price, Priya",X1,Jan,Insurance claim,Sample Plan B,Pending',
-    'a day-month date': 'Quorvel Priya,X1,14-Mar-26,Insurance claim,Sample Plan B,Pending',
-    'a written-out date': 'Quorvel Priya,X1,"Mar 14, 2026",Insurance claim,Sample Plan B,Pending',
-    'a year-first date': 'Quorvel Priya,X1,2026/03/14,Insurance claim,Sample Plan B,Pending',
-    'a date after a word': 'Quorvel Priya,X1,DOB 3/14/62,Insurance claim,Sample Plan B,Pending',
-    'a dotted date': 'Quorvel Priya,X1,3.14.2026,Insurance claim,Sample Plan B,Pending',
-    'a comma before a suffix': '"Quorvel, Jr., Priya",X1,Jan,Insurance claim,Sample Plan B,Pending',
-    'a suffix at the end': '"Quorvel, Priya, Jr",X1,Jan,Insurance claim,Sample Plan B,Pending',
-    'a nickname': '"Quorvel, Priya (Pri)",X1,Jan,Insurance claim,Sample Plan B,Pending',
-    'a quoted nickname': '"Quorvel, Priya ""Pri""",X1,Jan,Insurance claim,Sample Plan B,Pending',
-    'a semicolon': 'Quorvel; Priya,X1,Jan,Insurance claim,Sample Plan B,Pending',
-    'a backtick apostrophe': '"O`Quorvel, Priya",X1,Jan,Insurance claim,Sample Plan B,Pending',
-    'a no-break space': '"Quorvel,\u00a0Priya",X1,Jan,Insurance claim,Sample Plan B,Pending',
-    'another alphabet': '"\u738b, \u5c0f\u660e",X1,Jan,Insurance claim,Sample Plan B,Pending',
-    'a date run together': 'Quorvel Priya,X1,14MAR1962,Insurance claim,Sample Plan B,Pending',
-    'a short date run together': 'Quorvel Priya,X1,14Mar62,Insurance claim,Sample Plan B,Pending',
-    'a date with slashes and a month': 'Quorvel Priya,X1,14/Mar/1962,Insurance claim,Sample Plan B,Pending',
-    'a date with dots and a month': 'Quorvel Priya,X1,14.Mar.1962,Insurance claim,Sample Plan B,Pending',
-    'a month-first date with dashes': 'Quorvel Priya,X1,Mar-14-1962,Insurance claim,Sample Plan B,Pending',
-    'an ordinal date': 'Quorvel Priya,X1,14th March 1962,Insurance claim,Sample Plan B,Pending',
-    'a year-first dotted date': 'Quorvel Priya,X1,1962.03.14,Insurance claim,Sample Plan B,Pending',
-    'a date with spaces': 'Quorvel Priya,X1,3 14 1962,Insurance claim,Sample Plan B,Pending',
-    'a street address': 'Quorvel Priya,X1,12 Elm St,Insurance claim,Sample Plan B,Pending',
-    'a PO box': 'Quorvel Priya,X1,PO Box 44,Insurance claim,Sample Plan B,Pending',
+NO_HEADER_CASES = {     # each line but the last four holds words that name a column (claim, service, payments) in half
+                        # of its six cells, so only its own rule stops it. The next three test that rule itself, and
+                        # the last puts a title line above the first patient line.
+    'a date': 'Quorvel Priya,X1,01/14/2026,Insurance claim,Service,Payments',
+    'a long number': 'Quorvel Priya,A100200,Jan,Insurance claim,Service,Payments',
+    'a value repeated below': 'Quorvel Priya,Claim,Payments,Insurance claim,SAMPLE PLAN A,Paid',
+    'a Last, First name': '"Quorvel, Priya",X1,Jan,Insurance claim,Service,Payments',
+    'a phone number': 'Quorvel Priya,805-555-0101,Jan,Insurance claim,Service,Payments',
+    'a two-word last name': '"De La Quorvel, Priya",X1,Jan,Insurance claim,Service,Payments',
+    'a suffix': '"Quorvel Jr., Priya",X1,Jan,Insurance claim,Service,Payments',
+    'a curly apostrophe': '"O\u2019Quorvel, Priya",X1,Jan,Insurance claim,Service,Payments',
+    'a surname that is a header word': '"Price, Priya",X1,Jan,Insurance claim,Service,Payments',
+    'a day-month date': 'Quorvel Priya,X1,14-Mar-26,Insurance claim,Service,Payments',
+    'a written-out date': 'Quorvel Priya,X1,"Mar 14, 2026",Insurance claim,Service,Payments',
+    'a year-first date': 'Quorvel Priya,X1,2026/03/14,Insurance claim,Service,Payments',
+    'a date after a word': 'Quorvel Priya,X1,DOB 3/14/62,Insurance claim,Service,Payments',
+    'a dotted date': 'Quorvel Priya,X1,3.14.2026,Insurance claim,Service,Payments',
+    'a comma before a suffix': '"Quorvel, Jr., Priya",X1,Jan,Insurance claim,Service,Payments',
+    'a suffix at the end': '"Quorvel, Priya, Jr",X1,Jan,Insurance claim,Service,Payments',
+    'a nickname': '"Quorvel, Priya (Pri)",X1,Jan,Insurance claim,Service,Payments',
+    'a quoted nickname': '"Quorvel, Priya ""Pri""",X1,Jan,Insurance claim,Service,Payments',
+    'a semicolon': 'Quorvel; Priya,X1,Jan,Insurance claim,Service,Payments',
+    'a backtick apostrophe': '"O`Quorvel, Priya",X1,Jan,Insurance claim,Service,Payments',
+    'a no-break space': '"Quorvel,\u00a0Priya",X1,Jan,Insurance claim,Service,Payments',
+    'another alphabet': '"\u738b, \u5c0f\u660e",X1,Jan,Insurance claim,Service,Payments',
+    'a date run together': 'Quorvel Priya,X1,14MAR1962,Insurance claim,Service,Payments',
+    'a short date run together': 'Quorvel Priya,X1,14Mar62,Insurance claim,Service,Payments',
+    'a date with slashes and a month': 'Quorvel Priya,X1,14/Mar/1962,Insurance claim,Service,Payments',
+    'a date with dots and a month': 'Quorvel Priya,X1,14.Mar.1962,Insurance claim,Service,Payments',
+    'a month-first date with dashes': 'Quorvel Priya,X1,Mar-14-1962,Insurance claim,Service,Payments',
+    'an ordinal date': 'Quorvel Priya,X1,14th March 1962,Insurance claim,Service,Payments',
+    'a year-first dotted date': 'Quorvel Priya,X1,1962.03.14,Insurance claim,Service,Payments',
+    'a date with spaces': 'Quorvel Priya,X1,3 14 1962,Insurance claim,Service,Payments',
+    'a street address': 'Quorvel Priya,X1,12 Elm St,Insurance claim,Service,Payments',
+    'a PO box': 'Quorvel Priya,X1,PO Box 44,Insurance claim,Service,Payments',
+    'one word that names a column in six cells': 'Quorvel Priya,X1,Jan,Insurance claim,Sample Plan B,Pending',
+    'two words that name a column in six cells': 'Quorvel Priya,X1,Jan,Insurance claim,Service,Pending',
     'no word that names a column': 'Quorvel Priya,Office visit,Sample Plan B,Dr Vale,Paid,Quenna',
     'under a title line': None,
 }
@@ -1434,3 +1446,267 @@ def test_page_matches_script_on_true_header_rows(browser, case):
         return (await window.deidentify.run('report.csv', u8, {}, 42)).files; }""", [base64.b64encode(data).decode()])
     ctx.close()
     assert js == py
+
+
+# ---------- damaged and oddly shaped files: each stops with a fixed message or reads as it should ----------
+def _xlsx_parts(data=None):
+    import zipfile
+    z = zipfile.ZipFile(io.BytesIO(data or SAMPLE_XLSX.read_bytes()))
+    return {n: z.read(n) for n in z.namelist()}
+
+
+def _xlsx_from(parts):
+    import zipfile
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, 'w', zipfile.ZIP_DEFLATED) as z:
+        for n, b in parts.items():
+            z.writestr(n, b)
+    return buf.getvalue()
+
+
+DAMAGED = ['cut off', 'not a workbook', 'no workbook part', 'a broken tag', 'a string number past the end',
+           'a name where a string number belongs', 'a column past the last one']
+
+
+def damaged_xlsx(kind):
+    """The sample workbook, damaged one way. Made-up rows."""
+    raw = SAMPLE_XLSX.read_bytes()
+    if kind == 'cut off':
+        return raw[:len(raw) // 2]
+    if kind == 'not a workbook':
+        return b'PK' + b'Quorvel Priya,A100200\r\n' * 3
+    parts = _xlsx_parts()
+    sheet = parts['xl/worksheets/sheet1.xml']
+    if kind == 'no workbook part':
+        del parts['xl/workbook.xml']
+    elif kind == 'a broken tag':
+        parts['xl/worksheets/sheet1.xml'] = sheet.replace(b'</row>', b'</rw>', 1)
+    elif kind == 'a string number past the end':
+        parts['xl/worksheets/sheet1.xml'] = sheet.replace(b'<c r="B4" t="s"><v>1</v>', b'<c r="B4" t="s"><v>99999</v>', 1)
+    elif kind == 'a name where a string number belongs':
+        parts['xl/worksheets/sheet1.xml'] = sheet.replace(b'<c r="B4" t="s"><v>1</v>', b'<c r="B4" t="s"><v>Quorvel Priya</v>', 1)
+    elif kind == 'a column past the last one':
+        parts['xl/worksheets/sheet1.xml'] = sheet.replace(b'r="B5"', b'r="XFE5"', 1)
+    return _xlsx_from(parts)
+
+
+@pytest.mark.parametrize('kind', DAMAGED)
+def test_a_damaged_excel_file_stops_with_a_fixed_message(kind):
+    with pytest.raises(di.Stopped) as e:
+        di.run('report.xlsx', damaged_xlsx(kind), None, 7)
+    assert str(e.value) == di.UNREADABLE and di.stop_text(e.value) == di.UNREADABLE
+    assert e.value.__cause__ is None and e.value.__suppress_context__, 'the reader error is never shown with it'
+
+
+def test_the_command_line_stops_without_quoting_the_file(tmp_path):
+    bad = tmp_path / 'report.xlsx'
+    bad.write_bytes(damaged_xlsx('a name where a string number belongs'))
+    r = subprocess.run([sys.executable, str(ROOT / 'deidentify.py'), str(bad), '--out', str(tmp_path / 'out')],
+                       capture_output=True, text=True)
+    assert r.returncode == 1 and r.stdout == ''
+    assert r.stderr == 'Stopped: %s. Nothing was written.\n' % di.UNREADABLE
+    assert not (tmp_path / 'out').exists()
+
+
+def out_of_order_xlsx():
+    """The sample workbook with the cells of each data row written last column first. Excel places a cell by its
+    column letter, wherever it sits in the row."""
+    parts = _xlsx_parts()
+    sheet = parts['xl/worksheets/sheet1.xml'].decode()
+
+    def flip(m):
+        cells = re.findall(r'<c [^>]*?(?:/>|>.*?</c>)', m.group(2))
+        return m.group(1) + ''.join(reversed(cells)) + '</row>'
+    parts['xl/worksheets/sheet1.xml'] = re.sub(r'(<row r="(?:[5-9]|[1-9][0-9]+)"[^>]*>)(.*?)</row>', flip, sheet).encode()
+    return 'report.xlsx', _xlsx_from(parts)
+
+
+def hidden_first_xlsx():
+    """The sample workbook with an empty hidden sheet placed before the report."""
+    parts = _xlsx_parts()
+    parts['xl/workbook.xml'] = parts['xl/workbook.xml'].replace(
+        b'<sheets>', b'<sheets><sheet name="Lookup" sheetId="2" state="hidden" r:id="rId9"/>', 1)
+    parts['xl/_rels/workbook.xml.rels'] = parts['xl/_rels/workbook.xml.rels'].replace(
+        b'</Relationships>', b'<Relationship Id="rId9" Type="http://schemas.openxmlformats.org/officeDocument/2006/'
+        b'relationships/worksheet" Target="worksheets/sheet9.xml"/></Relationships>', 1)
+    parts['xl/worksheets/sheet9.xml'] = (b'<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.'
+                                         b'openxmlformats.org/spreadsheetml/2006/main"><sheetData/></worksheet>')
+    return 'report.xlsx', _xlsx_from(parts)
+
+
+@pytest.mark.parametrize('make', [out_of_order_xlsx, hidden_first_xlsx])
+def test_excel_files_written_another_way_read_like_the_sample(make):
+    name, data = make()
+    assert di.run(name, data, None, 5) == di.run(name, SAMPLE_XLSX.read_bytes(), None, 5)
+
+
+def utf16_file():
+    return 'report.csv', SAMPLE_CSV.read_text().encode('utf-16')
+
+
+def test_a_utf16_csv_reads_like_the_utf8_one():
+    name, data = utf16_file()
+    assert data[:2] in (b'\xff\xfe', b'\xfe\xff')
+    assert di.run(name, data, None, 5) == di.run(name, SAMPLE_CSV.read_bytes(), None, 5)
+
+
+def wide_file(cell='Quorvel, Priya'):
+    lines = ['Enc#,Patient Name,Payer Name,DOS,CPT,Pay Amt']
+    for n in range(6):
+        who = cell if n == 2 else '"Samplemer, Quenna"'
+        lines.append('%d,%s,SAMPLE PLAN A,03/%02d/2026,99214,82.00' % (8900 + n, who, n + 1))
+    return 'report.csv', ('\n'.join(lines) + '\n').encode()
+
+
+def test_a_csv_row_with_more_cells_than_the_header_stops():
+    name, data = wide_file()
+    with pytest.raises(di.Stopped) as e:
+        di.run(name, data, None, 7)
+    assert str(e.value) == di.EXTRA_CELLS % 4 and di.stop_text(e.value) == str(e.value)
+    assert not re.search('Quorvel|Priya|Samplemer', str(e.value))
+    name, data = wide_file('"Quorvel, Priya"')
+    trailing = data.replace(b'82.00\n', b'82.00,,\n')            # empty cells past the header are fine
+    assert table(pick(di.run(name, trailing, None, 7), '-deidentified.csv'))[0] == ['Enc#', 'Payer Name', 'DOS', 'CPT', 'Pay Amt']
+
+
+def repeated_header_file():
+    head = 'Enc#,Patient Name,Payer Name,DOS,CPT,Pay Amt'
+    lines = [head]
+    for n in range(10):
+        if n == 5:
+            lines += ['', head]                                  # the header printed again on page two
+        lines.append('%d,"Samplemer, Quenna",SAMPLE PLAN A,03/%02d/2026,99214,82.00' % (9000 + n, n + 1))
+    return 'report.csv', ('\n'.join(lines) + '\n').encode()
+
+
+def test_a_header_printed_again_is_left_out():
+    name, data = repeated_header_file()
+    f = di.run(name, data, None, 7)
+    out = table(pick(f, '-deidentified.csv'))
+    assert len(out) == 11 and all(r[1] == 'SAMPLE PLAN A' for r in out[1:])
+    assert '1 copy of the header row left out (the header printed again further down).' in pick(f, '-deid-record.txt')
+
+
+SHAPED = ['resubmitted 14th March 2026', 'seen 14MAR2026', 'Mar-14-2026 appeal', 'paid 3.14.2026', 'call 3 14 2026',
+          '2026.03.14 posted', 'member M1234567', 'acct smp1234567', 'ref 1234567B']     # lowercase smp: no name rule
+
+
+def shaped_file():
+    lines = ['Enc#,Payer Name,DOS,CPT,Pay Amt,Remark']
+    for n, cell in enumerate(SHAPED + ['co-16 n290 97', 'Paid as billed']):
+        lines.append('%d,SAMPLE PLAN A,03/%02d/2026,99214,82.00,%s' % (9100 + n, n + 1, cell))
+    return 'report.csv', ('\n'.join(lines) + '\n').encode()
+
+
+def test_dates_and_long_numbers_in_more_shapes_go_from_kept_text():
+    name, data = shaped_file()
+    out = table(pick(di.run(name, data, {'Remark': 'keep'}, 7), '-deidentified.csv'))
+    got = sorted(r[out[0].index('Remark')] for r in out[1:])
+    assert got == sorted(['resubmitted [date]', 'seen [date]', '[date] appeal', 'paid [date]', 'call [date]',
+                          '[date] posted', 'member M[number]', 'acct smp[number]', 'ref [number]B',
+                          'co-16 n290 97', 'Paid as billed'])
+
+
+def test_a_long_name_cell_finishes_quickly():
+    import time
+    lines = ['Enc#,Patient Name,Payer Name,DOS,CPT,Pay Amt'] + [
+        '%d,"%s",SAMPLE PLAN A,03/%02d/2026,99214,82.00' % (9200 + n, 'Quorvel Priya ' * 20000 if n == 1 else 'Samplemer Quenna', n + 1)
+        for n in range(4)]
+    t = time.time()
+    di.run('report.csv', ('\n'.join(lines) + '\n').encode(), None, 7)
+    assert time.time() - t < 10
+
+
+# Characters that show nothing (a zero-width space, a soft hyphen, a direction mark, a byte order mark) and odd spaces
+# come out of every cell as it is read, so they can't split a name the name checks would otherwise find.
+HIDDEN = ['Pri\u200bya Quorvel', 'Priya Quor\u00advel', '\u200fPriya Quorvel', 'Priya\u00a0Quorvel', '\ufeffPriya Quorvel',
+          'Priya\u2009Quorvel', 'Pri\u2060ya Quor\u200dvel']
+
+
+def hidden_file(cell=None):
+    """The patient's name typed into a payer cell with characters that show nothing or an odd space. Made up."""
+    lines = ['Enc#,Patient Name,DOS,Payer Name,CPT,Pay Amt']
+    for n in range(14):
+        payer = (cell or HIDDEN[n // 2 % len(HIDDEN)]) if n % 2 else 'SAMPLE PLAN A'
+        lines.append('%d,"QUORVEL, PRIYA",03/%02d/2026,%s,99214,82.00' % (9000 + n, n + 1, payer))
+    return 'report.csv', ('\n'.join(lines) + '\n').encode()
+
+
+@pytest.mark.parametrize('cell', HIDDEN)
+def test_a_name_written_with_hidden_characters_is_still_hidden(cell):
+    name, data = hidden_file(cell)
+    out = table(pick(di.run(name, data, None, 7), '-deidentified.csv'))
+    assert {r[out[0].index('Payer Name')] for r in out[1:]} == {'SAMPLE PLAN A', '[name] [name]'}
+
+
+def bom_mid_file():
+    """A byte order mark at the start of a line in the middle of the file, as joining two exports can leave."""
+    lines = ['Enc#,DOS,Payer Name,CPT,Pay Amt'] + ['%s%d,03/%02d/2026,SAMPLE PLAN A,99214,82.00' % (
+        '\ufeff' if n == 5 else '', 9100 + n % 6, n + 1) for n in range(12)]
+    return 'report.csv', ('\n'.join(lines) + '\n').encode()
+
+
+def test_a_byte_order_mark_mid_file_doesnt_make_a_second_visit():
+    f = di.run(*bom_mid_file(), None, 7)
+    key = [r for r in table(pick(f, '-visit-code-key.csv'))[1:] if r[0] == 'Enc#']
+    assert sorted(r[1] for r in key) == [str(9100 + n) for n in range(6)]
+
+
+def resaved_xlsx():
+    """The sample workbook as another program saves it: visit numbers as number cells written 4410037.0."""
+    parts = _xlsx_parts()
+    sheet = re.sub(r'<c r="(A[0-9]+)" t="inlineStr"><is><t>([0-9]+)</t></is></c>', r'<c r="\1"><v>\2.0</v></c>',
+                   parts['xl/worksheets/sheet1.xml'].decode())
+    sheet = re.sub(r'<c r="(E[0-9]+)" t="inlineStr"><is><t>([0-9]+)</t></is></c>', r'<c r="\1"><v>\2.0</v></c>', sheet)
+    parts['xl/worksheets/sheet1.xml'] = sheet.encode()
+    return 'report.xlsx', _xlsx_from(parts)
+
+
+def test_whole_numbers_written_with_a_trailing_zero_read_as_whole_numbers():
+    name, data = resaved_xlsx()
+    sheet = _xlsx_parts(data)['xl/worksheets/sheet1.xml']
+    assert b'<v>4410037.0</v>' in sheet and b'<v>99214.0</v>' in sheet
+    assert di.run(name, data, None, 5) == di.run(name, SAMPLE_XLSX.read_bytes(), None, 5)
+    amounts = _xlsx_parts()['xl/worksheets/sheet1.xml']
+    assert b'<v>40.00</v>' in amounts                      # an amount written with cents keeps them
+    assert '40.00' in pick(di.run(name, data, None, 5), '-deidentified.csv')
+
+
+def test_a_visit_number_written_with_a_trailing_zero_gets_one_code():
+    lines = ['Enc#,DOS,Payer Name,CPT,Pay Amt'] + ['%s,03/%02d/2026,SAMPLE PLAN A,99214,82.00' % (
+        '9200.0' if n % 2 else ' 9200', n + 1) for n in range(12)]
+    f = di.run('report.csv', ('\n'.join(lines) + '\n').encode(), None, 7)
+    assert len({r[0] for r in table(pick(f, '-deidentified.csv'))[1:]}) == 1
+    assert [r[1] for r in table(pick(f, '-visit-code-key.csv'))[1:] if r[0] == 'Enc#'] == ['9200']
+
+
+NEW_SHAPES = {'out-of-order': out_of_order_xlsx, 'hidden-first': hidden_first_xlsx, 'utf16': utf16_file,
+              'repeated-header': repeated_header_file, 'shaped': shaped_file,
+              'hidden': hidden_file, 'bom-mid': bom_mid_file, 'resaved': resaved_xlsx}
+
+
+@pytest.mark.parametrize('case', list(NEW_SHAPES))
+def test_page_matches_script_on_files_written_another_way(browser, case):
+    name, data = NEW_SHAPES[case]()
+    ov = {'Remark': 'keep'} if case == 'shaped' else {}
+    py = di.run(name, data, ov, 42)
+    ctx, page, log = open_page(browser, PAGE.as_uri())
+    js = page.evaluate("""async ([name, b64, ov]) => {
+        const u8 = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+        return (await window.deidentify.run(name, u8, ov, 42)).files; }""", [name, base64.b64encode(data).decode(), ov])
+    ctx.close()
+    assert js == py
+
+
+@pytest.mark.parametrize('case', DAMAGED + ['more cells than the header'])
+def test_page_stops_on_a_damaged_or_wide_file_like_the_script(browser, case):
+    name, data = wide_file() if case == 'more cells than the header' else ('report.xlsx', damaged_xlsx(case))
+    with pytest.raises(di.Stopped) as e:
+        di.run(name, data, None, 42)
+    ctx, page, log = open_page(browser, PAGE.as_uri())
+    msg = page.evaluate("""async ([name, b64]) => {
+        const u8 = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+        try { await window.deidentify.run(name, u8, {}, 42); return 'ran'; } catch (e) { return e.message; } }""",
+                        [name, base64.b64encode(data).decode()])
+    ctx.close()
+    assert msg == str(e.value)
