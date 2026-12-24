@@ -166,12 +166,22 @@ DATE_FMTS = (re.compile(r'^([0-9]{1,2})[/-]([0-9]{1,2})[/-]([0-9]{4}|[0-9]{2})(?
 NUMBER = re.compile(r'^-?\$?[0-9,]*\.?[0-9]+$')
 A = re.ASCII
 MON = r'(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?'
-DATES_IN_TEXT = (r'\b' + MON + r' [0-9]{1,2}(?:st|nd|rd|th)?,? [0-9]{4}\b'        # Mar 4, 2026
+MONX = (r'(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|'
+        r'oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)(?![a-z])\.?')        # a month word, not the start of a longer word
+DATES_IN_TEXT = (r'(?<![a-z])' + MONX + r'[-/., ]{0,2}[0-9]{1,2}(?:st|nd|rd|th)?(?:[-/., ]{0,2}(?:[0-9]{4}|[0-9]{2}))?(?![0-9])'
+                 # Mar 4, Mar4, Mar/4/1962, March.4.1962, Mar 4th, 2026, Mar42026
+                 r'|(?<![-a-z0-9])[0-9]{1,2}(?:st|nd|rd|th)?(?: of)?[-/., ]{0,2}' + MONX + r'(?:[-/., ]{0,2}(?:[0-9]{4}|[0-9]{2})(?![0-9]))?'
+                 # 4 Mar, 4-Mar-26, 4.Mar.1962, 4th of March 1962, 4MAR2026 (not CO-16 Mar, a code beside a month)
+                 r'|(?<![0-9a-z])(?:19|20)[0-9]{2}[-/., ]{0,2}' + MONX + r'(?:[-/., ]{0,2}[0-9]{1,2}(?![0-9]))?'   # 2026 Mar, 2026Mar, 1962-Mar-04
+                 r'|(?<![0-9a-z])(?:[0-9]{1,2}_[0-9]{1,2}_(?:19|20)[0-9]{2}|(?:19|20)[0-9]{2}_[0-9]{1,2}_[0-9]{1,2})(?![0-9a-z])'   # 2026_03_04
+                 r'|\b(?:19|20)[0-9]{2} [0-9]{1,2} [0-9]{1,2}\b'                    # 1962 03 04
+                 r'|\b' + MON + r' [0-9]{1,2}(?:st|nd|rd|th)?,? [0-9]{4}\b'        # Mar 4, 2026
                  r'|\b[0-9]{1,2}(?:st|nd|rd|th)?[- ]' + MON + r'[- ,]+(?:[0-9]{4}|[0-9]{2})\b'   # 4-Mar-2026, 4th March 2026
                  r'|\b[0-9]{1,2}' + MON + r'(?:[0-9]{4}|[0-9]{2})\b'                 # 4MAR2026
                  r'|\b' + MON + r'-[0-9]{1,2}-(?:[0-9]{4}|[0-9]{2})\b'               # Mar-4-2026
                  r'|\b[0-9]{1,2}\.[0-9]{1,2}\.(?:19|20)[0-9]{2}\b|\b[0-9]{1,2} [0-9]{1,2} (?:19|20)[0-9]{2}\b'   # 3.4.2026
                  r'|\b(?:19|20)[0-9]{2}\.[0-9]{1,2}\.[0-9]{1,2}\b'                   # 2026.03.04
+                 r'|(?<![0-9.])(?:0?[1-9]|[12][0-9]|3[01])[-/.](?:0?[1-9]|[12][0-9]|3[01])[-/.](?:[0-9]{4}|[0-9]{2})(?![0-9]|\.[0-9])'   # 3.4.26, 3/4.2026 (not an IP)
                  r'|\b[0-9]{1,2}[/-][0-9]{1,2}[/-](?:[0-9]{4}|[0-9]{2})\b'          # 03/04/2026
                  r'|\b[0-9]{4}[/-][0-9]{1,2}[/-][0-9]{1,2}\b'                      # 2026-03-04, 2026/03/04
                  r'|\b' + MON + r' [0-9]{1,2}(?:st|nd|rd|th)?\b'                   # Mar 4
@@ -478,7 +488,8 @@ class NoHeaderRow(Stopped):
 NO_HEADER_FOUND = "couldn't find the row of column headers in the first 30 rows"
 NO_HEADER = ("the first full row doesn't read as column names (it holds a date, a long number, a name or a value "
              "repeated below it, or too few words that name a column, such as Date, Amt, Payer or Code). If the file "
-             "has no header row, add a row of column names above the first line and run it again")
+             "has no header row, add a row of column names above the first line and run it again. If it has one, "
+             "rename a few of its columns with words like those and run it again")
 NO_ROWS = 'the file has no rows'
 UNREADABLE = ("the file couldn't be read as an Excel (.xlsx) or CSV file. It may be damaged, password-protected or "
               "saved in another format: open it in Excel, save it again as .xlsx or .csv, and run it again")
@@ -758,10 +769,15 @@ SECOND_DATE = ('a second date. The days column carries the gap, and this year be
                'down the service date')
 
 
-# Characters that show nothing (a zero-width space, a soft hyphen, a direction mark, a byte order mark) are taken out
-# of every cell, so one inside a name can't hide it from the name checks, and other kinds of space read as a space.
-HIDDEN_CHARS = re.compile('[\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\ufeff\ufff9-\ufffb]')
-ODD_SPACES = re.compile('[\x1c-\x1f\x85\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]')
+# Characters that show nothing are taken out of every cell, so one inside a name can't hide it from the name checks:
+# control characters other than tab and line breaks, format characters (a zero-width space, a soft hyphen, a direction
+# mark, a byte order mark) and the rest of what Unicode lists as default-ignorable (variation selectors, fillers, tags).
+# Other kinds of space read as a space.
+HIDDEN_CHARS = re.compile(r'[\x00-\x08\x0e-\x1b\x7f-\x84\x86-\x9f\u00ad\u034f\u0600-\u0605\u061c\u06dd\u070f\u0890\u0891'
+                          r'\u08e2\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u202a-\u202e\u2060-\u206f\u3164'
+                          r'\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufffb\U000110bd\U000110cd\U00013430-\U0001343f'
+                          r'\U0001bca0-\U0001bca3\U0001d173-\U0001d17a\U000e0000-\U000e0fff]')
+ODD_SPACES = re.compile(r'[\x0b\x0c\x1c-\x1f\x85\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]')
 
 
 def clean(v):

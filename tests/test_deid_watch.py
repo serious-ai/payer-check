@@ -646,7 +646,7 @@ def _header_case_files():
 
 
 sys.path.insert(0, str(ROOT / 'tests'))
-from test_deidentify import NO_HEADER_CASES, TRUE_HEADS  # noqa: E402
+from test_deidentify import DATE_SHAPES, HIDDEN, NO_HEADER_CASES, TRUE_HEADS  # noqa: E402
 
 
 @pytest.mark.parametrize('case', [c for c in NO_HEADER_CASES if c != 'under a title line'])
@@ -736,7 +736,7 @@ def _no_inline(monkeypatch, what):
 def _payer_rows(cell):
     lines = ['Enc#,DOS,Payer Name,CPT,Billed Amt,Pay Amt']
     for n in range(25):
-        lines.append('%d,03/%02d/2026,%s,99214,165.00,82.00' % (8800 + n, n % 28 + 1, cell if n == 3 else 'SAMPLE PLAN A'))
+        lines.append('%d,03/%02d/2026,"%s",99214,165.00,82.00' % (8800 + n, n % 28 + 1, cell if n == 3 else 'SAMPLE PLAN A'))
     return ('\n'.join(lines) + '\n').encode()
 
 
@@ -750,14 +750,27 @@ def test_a_long_number_beside_letters_in_a_payer_column_is_caught(cell, monkeypa
     assert not ok and any('6 or more digits' in l and 'Payer Name' in l for l in failed(lines)), failed(lines)
 
 
-@pytest.mark.parametrize('cell', ['SAMPLE PLAN A 14th March 2026', 'SAMPLE PLAN A 14MAR2026', 'SAMPLE PLAN A Mar-14-2026',
-                                  'SAMPLE PLAN A 3.14.2026', 'SAMPLE PLAN A 3 14 2026', 'SAMPLE PLAN A 2026.03.14'])
-def test_a_date_in_more_shapes_is_caught(cell, monkeypatch):
+@pytest.mark.parametrize('shape', DATE_SHAPES)
+def test_a_date_in_more_shapes_is_caught(shape, monkeypatch):
     _no_inline(monkeypatch, 'dates')
-    data = _payer_rows(cell)
+    _no_inline(monkeypatch, 'long numbers')                        # or 20260314 and Mar142026 lose their digits anyway
+    data = _payer_rows('SAMPLE PLAN A ' + shape)
     deid = next(v for k, v in di.run('x.csv', data, None, 7).items() if k.endswith('-deidentified.csv'))
+    assert 'SAMPLE PLAN A ' + shape in deid
     ok, lines = dw.leak_check('x.csv', data, deid)
     assert not ok and any('date' in l for l in failed(lines)), failed(lines)
+
+
+def test_a_left_out_line_with_an_amount_under_a_run_together_header_stops_the_run():
+    """PAIDAMT is one word, not an amount word, but the check on lines left out still reads it as an amount column."""
+    lines = ['Enc#,Patient Name,Payer Name,Fin Class,PAIDAMT,DOS,CPT,Mod,Status,Prov Name'] + [
+        '%d,"QUORVEL, PRIYA",SAMPLE PLAN A,Commercial,82.00,03/%02d/2026,99214,25,Paid,Samplemer Quenna' % (4410000 + n, n + 1)
+        for n in range(20)] + ['4419999,,,,77.00,02/02/2026,,,,']
+    data = ('\n'.join(lines) + '\n').encode()
+    deid = next(v for k, v in di.run('x.csv', data, None, 7).items() if k.endswith('-deidentified.csv'))
+    assert '4419999' not in deid and '77.00' not in deid             # the scrub leaves the short line out
+    ok, out = dw.leak_check('x.csv', data, deid)
+    assert not ok and any(l.startswith('FAIL (1)  left out:') for l in out), failed(out)
 
 
 def test_payer_account_and_discharge_columns_are_not_amount_columns():
@@ -825,13 +838,15 @@ def test_the_sheet_name_check_renames_every_sheet():
     assert ok and 'PASS  sheet name: the copy and the record are the same whatever the sheets are called' in out, failed(out)
 
 
-def test_a_name_with_a_hidden_character_is_caught_by_the_leak_check_alone(monkeypatch):
+# A character in front of a name doesn't split it, so the scrub hides that one even with its cleaning off.
+@pytest.mark.parametrize('cell', [c for c in HIDDEN if c.startswith('Pri')])
+def test_a_name_with_a_hidden_character_is_caught_by_the_leak_check_alone(cell, monkeypatch):
     sys.path.insert(0, str(ROOT / 'tests'))
     import test_deidentify as td
     monkeypatch.setattr(di, 'clean', lambda v: v)                  # the de-identifier's own cleaning switched off
-    name, data = td.hidden_file('Pri\u200bya Quorvel')
+    name, data = td.hidden_file(cell)
     deid = next(v for k, v in di.run(name, data, None, 7).items() if k.endswith('-deidentified.csv'))
-    assert 'Pri\u200bya Quorvel' in deid
+    assert cell in deid
     ok, out = dw.leak_check(name, data, deid)
     assert not ok and any('full name' in l for l in failed(out)), failed(out)
     assert not any('Quorvel' in l or 'Priya' in l for l in out)

@@ -16,7 +16,7 @@ The tools read a practice's own billing and accounting files. Those files can na
 | The hands-off scrub releases nothing it isn't sure of | It waits for `ARMED`, then a second leak check written separately. A failure moves the file to quarantine |
 | The hands-off scrub's log and leak-check report never quote a cell | Counts and column headers only, and output names built from a fixed word list. A header row that reads like a line of data stops the run before any header is quoted |
 
-Known gaps, so don't add to them: P&L input file names reach `pnl-record.txt` and `pnl-line-detail.csv`, the payer check's rates errors quote headers and cells, and the header tests can't promise to catch every line of data taken as headers (the README and the page say to export with the header row on).
+Known gaps, so don't add to them: P&L input file names reach `pnl-record.txt` and `pnl-line-detail.csv`, the payer check's rates errors quote headers and cells, the header tests can't promise to catch every line of data taken as headers (the README and the page say to export with the header row on), and the check that every CSV line fits under the header row can't catch every line a stray comma shifts.
 
 ## What we plan for
 
@@ -24,7 +24,7 @@ Known gaps, so don't add to them: P&L input file names reach `pnl-record.txt` an
 - **A leak through a side door.** File names, sheet names, error messages, log lines and totals rows have to be treated like cells.
 - **An export we haven't seen.** Billing systems name and lay out columns differently. When a rule can't tell, it drops the column or blocks the run, and says so.
 - **Files linked on purpose.** Files moved into the watched folder together share visit codes when each one leads with the same visit or claim number header (its first coded column), so the copies match visit by visit. MRN, account and member numbers never link, and a file whose first coded column is one of those keeps codes of its own. The shared codes come from the system's random source, not from the visit numbers, and each file's key stays at the practice. Linking is for one practice's files at a time, since two practices' visit numbers could match by chance.
-- **One mistake made twice.** `deid_watch.py`'s leak check has its own rules, written apart from `deidentify.py`'s on purpose. It still uses `deidentify.py` to read the file, find its header row and read its dates, so a mistake there can get through both. Both once took the first line of a file with no header row as its headers, which is why the leak check now tests that row with its own rules before anything else.
+- **One mistake made twice.** `deid_watch.py`'s leak check has its own rules, written apart from `deidentify.py`'s on purpose. It still uses `deidentify.py` to read the file, find its header row and read its dates, so a mistake there can get through both. It takes characters that show nothing out of the cells by rules of its own, not the de-identifier's. Both once took the first line of a file with no header row as its headers, which is why the leak check now tests that row with its own rules before anything else.
 - **A change that skips review.** `main` is the live site, so the required tests and the review have to pass before a merge. Never turn one off to get a change out.
 - **Real data in a public repo.** Samples and tests are made up. A real export never goes in, even with the names removed.
 

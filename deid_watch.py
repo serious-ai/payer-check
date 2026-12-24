@@ -52,7 +52,14 @@ DATE_IN_TEXT = re.compile(
     # 14th March, 14MAR2026, Mar-14, and three groups of digits around a dot or a space (3.14.2026, 2026.03.14)
     r'|\b[0-9]{1,2}(?:st|nd|rd|th)[- ]?' + MONTH_WORD + r'(?![a-z])|\b[0-9]{1,2}' + MONTH_WORD + r'[0-9]{2,4}\b'
     r'|\b' + MONTH_WORD + r'-[0-9]{1,2}\b'
-    r'|\b[0-9]{1,2}[. ][0-9]{1,2}[. ](?:19|20)[0-9]{2}\b|\b(?:19|20)[0-9]{2}[. ][0-9]{1,2}[. ][0-9]{1,2}\b', re.I)
+    r'|\b[0-9]{1,2}[. ][0-9]{1,2}[. ](?:19|20)[0-9]{2}\b|\b(?:19|20)[0-9]{2}[. ][0-9]{1,2}[. ][0-9]{1,2}\b'
+    # a month word beside a number, whatever of / . , - or a space sits between (Mar/14/1962, 14.Mar.1962, Mar14,
+    # 14th of March, 2026 Mar), and three groups of digits joined by underscores (2026_03_14)
+    r'|(?<![a-z])' + MONTH_WORD + r'(?![a-z])[-/., ]{0,2}[0-9]'
+    r'|[0-9](?:st|nd|rd|th)?(?: of)?[-/., ]{0,2}' + MONTH_WORD + r'(?![a-z])'
+    r'|(?<![0-9a-z])(?:[0-9]{1,2}_[0-9]{1,2}_(?:19|20)[0-9]{2}|(?:19|20)[0-9]{2}_[0-9]{1,2}_[0-9]{1,2})(?![0-9a-z])'
+    r'|(?<![0-9.])(?:0?[1-9]|[12][0-9]|3[01])[-/.](?:0?[1-9]|[12][0-9]|3[01])[-/.](?:[0-9]{4}|[0-9]{2})(?![0-9]|\.[0-9])'   # 3.14.26, 3/14.2026
+    r'|\b[0-9]{1,2}/[0-9]{1,2}\b', re.I)                              # and a month and day alone (3/14)
 PATTERNS = {
     'email address': re.compile(r'[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}'),
     'web link': re.compile(r'https?://|www\.', re.I),
@@ -100,6 +107,12 @@ AMOUNT_WORDS = set('amt amts amount amounts billed allowed alwd aprv approved pa
 
 def amount_header(h):
     return bool(set(header_words(h)) & AMOUNT_WORDS)
+
+
+# Check 12 asks the other way round, which lines left out hold an amount, so there a broad test is the safe side and a
+# run-together header (PAIDAMT) still counts.
+AMOUNT_ANYWHERE = re.compile(r'amt|amount|billed|allowed|alwd|aprv|paid|pay|charge|price|fee|total|balance|bal|units?\b|qty|'
+                             r'days|count|rvu|rate|adj|copay|coins|deduct', re.I)
 MONEY = re.compile(r'^-?\(?\$?[0-9,]*\.[0-9]{1,2}\)?$')
 LONG_INT = re.compile(r'(?<![0-9.])[0-9]{6,}(?![0-9]*\.[0-9])')
 TOKEN = re.compile(r'[a-z0-9]{5,}')
@@ -118,17 +131,42 @@ SELF_PAY_ONLY = re.compile(r'^[\W_]*(?:(?:self|selfpay|cash|private|patient|pt|p
                            r'[\W_]*)+$', re.I)
 
 
-# Characters that show nothing, listed apart from the de-identifier's own list. They come out of the raw cells and of
-# the copy before any check, so one inside a name (Pri<zero-width space>ya) can't hide it from the name checks.
-UNSEEN = re.compile('[\u00ad\u200b\u200c\u200d\u200e\u200f\u2060-\u2064\ufeff\u202a-\u202e\u2066-\u2069\u061c\u180e]')
+# Characters that show nothing come out of the raw cells and of the copy before any check, so one inside a name
+# (Pri<zero-width space>ya) can't hide it from the name checks, and any other kind of space reads as a space. Found by
+# Unicode category here, apart from the de-identifier's own list: control (but tab and line breaks), format,
+# private-use, unassigned and surrogate characters, plus the ignorable marks and fillers that sit in other categories.
+UNSEEN_MARKS = re.compile('[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u3164\ufe00-\ufe0f\uffa0]')
 
 
 def unseen_out(v):
-    return UNSEEN.sub('', v)
+    if v.isascii() and v.isprintable():
+        return v
+    out = []
+    for ch in UNSEEN_MARKS.sub('', v):
+        if ch in '\t\n\r':
+            out.append(ch)
+        elif ch.isspace():
+            out.append(' ')
+        elif unicodedata.category(ch) not in ('Cc', 'Cf', 'Co', 'Cn', 'Cs'):
+            out.append(ch)
+    return ''.join(out)
+
+
+def raw_rows(data):
+    """The raw file's cells as the de-identifier's readers give them, but cleaned only by unseen_out, so a mistake in
+    its own cleaning can't hide the same thing from both. A file the readers can't read stops with UNREADABLE."""
+    if data[:2] == b'PK':
+        try:
+            rows = di.read_xlsx(data)[0]
+        except Exception:
+            raise di.Stopped(di.UNREADABLE) from None
+    else:
+        rows = di.read_csv(data)
+    return [[(unseen_out(v), d) for v, d in r] for r in rows]
 
 
 def raw_table(name, data):
-    return table_of([[(unseen_out(v), d) for v, d in r] for r in di.read_rows(data)[0]])
+    return table_of(raw_rows(data))
 
 
 def wide_lines(data):
@@ -136,7 +174,7 @@ def wide_lines(data):
     no column letter, so a comma left unquoted shifts the rest of its line under the wrong headers."""
     if data[:2] == b'PK':
         return 0
-    rows = di.read_rows(data)[0]
+    rows = raw_rows(data)
     h = di.find_header(rows)
     return sum(1 for r in rows[h + 1:] if any(not di.is_blank(c) for c in r[len(rows[h]):]))
 
@@ -265,7 +303,7 @@ def leak_check(name, data, deid_csv, record=None, seed=None, visit_map=None):
         lines = [r for r in lines if visit_or_date(r)]       # nearly every line has one, so a line without is a footer
     footers = [r for r in every if not any(r is x for x in lines)]
     body = lines
-    paid = [i for i, h in enumerate(rh) if amount_header(h)]
+    paid = [i for i, h in enumerate(rh) if AMOUNT_ANYWHERE.search(h)]
     checks = []
 
     def check(label, failures, detail=''):

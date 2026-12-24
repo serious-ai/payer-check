@@ -2,7 +2,7 @@
 """Writes the de-identifier's sample: a made-up CPT payment report for a made-up practice, as a CSV and as an
 Excel file with the same rows. Shaped like a practice-management payment export (title rows above the header,
 an encounter number, dates of service and payment), plus the columns a messier export might add (a patient name,
-a member ID, an age, a phone number, free-text notes, a status column of fixed words, and a date and a member number typed into two payer cells) so every rule gets exercised. Sample data, every row.
+a member ID, an age, a phone number, free-text notes, a status column of fixed words, and two dates and a member number typed into payer cells) so every rule gets exercised. Sample data, every row.
 
     python3 tools/make_deid_sample.py
 """
@@ -31,7 +31,9 @@ def rows():
     for e in range(1, 31):
         enc = str(4410000 + e * 37)
         payer, fin = PAYERS[e % 4]
-        if e == 11:
+        if e == 5:
+            payer += ' EFF 14.Mar.2026'              # a date with dots around its month word, typed into a payer cell
+        elif e == 11:
             payer += ' EFF 01JAN2026'                # a date run together, typed into a payer cell
         elif e == 22:
             payer += ' MBR M2048193'                 # a member number typed after the plan, a letter touching it

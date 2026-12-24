@@ -64,7 +64,8 @@ def test_sample_meets_safe_harbor():
         assert gone not in head
     assert 'SAMPLE PATIENT' not in text and 'SMP' not in text and '(805)' not in text and '805-555' not in text
     payers = {r[head.index('Payer Name')] for r in rows}
-    assert {'SAMPLE PLAN D EFF [date]', 'SAMPLE PLAN C MBR M[number]'} <= payers and '2048193' not in text and 'JAN2026' not in text
+    assert {'SAMPLE PLAN B EFF [date]', 'SAMPLE PLAN D EFF [date]', 'SAMPLE PLAN C MBR M[number]'} <= payers
+    assert '2048193' not in text and 'JAN2026' not in text and '14.Mar' not in text
     encs = set(re.findall(r'\b441[0-9]{4}\b', original))
     assert encs and not any(e in text for e in encs), 'an encounter number survived'
     assert not re.search(r'[0-9]{1,2}/[0-9]{1,2}/[0-9]{2,4}', text), 'a full date survived'
@@ -1587,14 +1588,21 @@ def test_a_header_printed_again_is_left_out():
     assert '1 copy of the header row left out (the header printed again further down).' in pick(f, '-deid-record.txt')
 
 
-SHAPED = ['resubmitted 14th March 2026', 'seen 14MAR2026', 'Mar-14-2026 appeal', 'paid 3.14.2026', 'call 3 14 2026',
-          '2026.03.14 posted', 'member M1234567', 'acct smp1234567', 'ref 1234567B']     # lowercase smp: no name rule
+# Every way of writing a date that the in-text rule replaces, in kept text and payer cells alike: a month word beside a
+# day or a year, whatever of / . , - or a space sits between, and groups of digits. The watcher's tests run the same
+# list through the leak check alone.
+DATE_SHAPES = ['14th March 2026', '14MAR2026', 'Mar-14-2026', '3.14.2026', '3 14 2026', '2026.03.14', '14/Mar/1962',
+               '14.Mar.1962', 'Mar/14/1962', 'March.14.1962', '3.14.26', '3/14.2026', '14MAR', 'Mar14', '14th of March 1962',
+               '14,March 1962', '2026_03_14', 'Mar142026', '1962 03 14', '14th March', 'March-14', '14-Mar', '3/14',
+               'Mar 14', '2026 Mar', '20260314', '3-14-26', 'Mar 14, 2026']
+SHAPED = (['seen %s' % d for d in DATE_SHAPES[::2]] + ['%s posted' % d for d in DATE_SHAPES[1::2]]
+          + ['member M1234567', 'acct smp1234567', 'ref 1234567B'])     # lowercase smp: no name rule
 
 
 def shaped_file():
     lines = ['Enc#,Payer Name,DOS,CPT,Pay Amt,Remark']
-    for n, cell in enumerate(SHAPED + ['co-16 n290 97', 'Paid as billed']):
-        lines.append('%d,SAMPLE PLAN A,03/%02d/2026,99214,82.00,%s' % (9100 + n, n + 1, cell))
+    for n, cell in enumerate(SHAPED + ['co-16 n290 97', 'Paid as billed', 'v 2.0.1 at 10.1.12.34']):
+        lines.append('%d,SAMPLE PLAN A,03/%02d/2026,99214,82.00,"%s"' % (9100 + n, n % 28 + 1, cell))
     return 'report.csv', ('\n'.join(lines) + '\n').encode()
 
 
@@ -1602,9 +1610,9 @@ def test_dates_and_long_numbers_in_more_shapes_go_from_kept_text():
     name, data = shaped_file()
     out = table(pick(di.run(name, data, {'Remark': 'keep'}, 7), '-deidentified.csv'))
     got = sorted(r[out[0].index('Remark')] for r in out[1:])
-    assert got == sorted(['resubmitted [date]', 'seen [date]', '[date] appeal', 'paid [date]', 'call [date]',
-                          '[date] posted', 'member M[number]', 'acct smp[number]', 'ref [number]B',
-                          'co-16 n290 97', 'Paid as billed'])
+    assert got == sorted(['seen [date]'] * len(DATE_SHAPES[::2]) + ['[date] posted'] * len(DATE_SHAPES[1::2])
+                         + ['member M[number]', 'acct smp[number]', 'ref [number]B', 'co-16 n290 97', 'Paid as billed',
+                            'v 2.0.1 at [number]'])
 
 
 def test_a_long_name_cell_finishes_quickly():
@@ -1617,18 +1625,22 @@ def test_a_long_name_cell_finishes_quickly():
     assert time.time() - t < 10
 
 
-# Characters that show nothing (a zero-width space, a soft hyphen, a direction mark, a byte order mark) and odd spaces
-# come out of every cell as it is read, so they can't split a name the name checks would otherwise find.
-HIDDEN = ['Pri\u200bya Quorvel', 'Priya Quor\u00advel', '\u200fPriya Quorvel', 'Priya\u00a0Quorvel', '\ufeffPriya Quorvel',
-          'Priya\u2009Quorvel', 'Pri\u2060ya Quor\u200dvel']
+# Characters that show nothing come out of every cell as it is read, and other kinds of space read as a space, so
+# neither can split a name the name checks would otherwise find: control and format characters (a zero-width space, a
+# soft hyphen, a direction mark, a byte order mark, NUL) and the rest of what Unicode calls default-ignorable (a
+# variation selector, a filler, a tag).
+HIDDEN = (['Pri\u200bya Quorvel', 'Priya Quor\u00advel', '\u200fPriya Quorvel', 'Priya\u00a0Quorvel', '\ufeffPriya Quorvel',
+           'Priya\u2009Quorvel', 'Pri\u2060ya Quor\u200dvel']
+          + ['Pri%sya Quorvel' % c for c in '\u034f\ufe0f\u180b\u3164\u17b4\u2065\U000e0020\U0001d173\u061c\x00\x01\x7f\x80']
+          + ['Priya%sQuorvel' % c for c in '\x0b\x0c\x1c\x85\u2028\u3000\u202f\u1680'])
 
 
 def hidden_file(cell=None):
     """The patient's name typed into a payer cell with characters that show nothing or an odd space. Made up."""
     lines = ['Enc#,Patient Name,DOS,Payer Name,CPT,Pay Amt']
-    for n in range(14):
-        payer = (cell or HIDDEN[n // 2 % len(HIDDEN)]) if n % 2 else 'SAMPLE PLAN A'
-        lines.append('%d,"QUORVEL, PRIYA",03/%02d/2026,%s,99214,82.00' % (9000 + n, n + 1, payer))
+    for n in range(2 * len(HIDDEN)):
+        payer = (cell or HIDDEN[n // 2]) if n % 2 else 'SAMPLE PLAN A'
+        lines.append('%d,"QUORVEL, PRIYA",03/%02d/2026,%s,99214,82.00' % (9000 + n, n % 28 + 1, payer))
     return 'report.csv', ('\n'.join(lines) + '\n').encode()
 
 
