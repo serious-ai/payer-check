@@ -21,12 +21,17 @@ import deid_watch as dw  # noqa: E402
 SAMPLE = ROOT / 'sample-data' / 'deid' / 'sample-cpt-payment-report.csv'
 
 
+def no_scrub(cell, *args, **kwargs):
+    """A scrub with a bug: it hands the cell back as it was read, with where characters that show nothing came out."""
+    return cell[0], (cell[2] if len(cell) > 2 else ())
+
+
 def copy_of(path, overrides=None, broken=False, monkeypatch=None):
     """broken=True stands in for a de-identifier with a bug: it keeps the column as asked AND skips its own
     inline scrub, so the raw values really do land in the copy. The leak check must catch that on its own."""
     data = path.read_bytes()
     if broken:
-        monkeypatch.setattr(di, 'scrub', lambda cell, *args, **kwargs: cell[0])
+        monkeypatch.setattr(di, 'scrub', no_scrub)
     files = di.run(path.name, data, overrides, 7)
     return data, next(v for k, v in files.items() if k.endswith('-deidentified.csv'))
 
@@ -131,7 +136,7 @@ def test_a_passing_file_releases_only_the_copy(box):
 def test_a_failing_file_releases_nothing(box, monkeypatch):
     box['gate'].write_text('Readiness Notice sent 2026-11-30\n')
     real = di.run
-    monkeypatch.setattr(dw.di, 'scrub', lambda cell, *args, **kwargs: cell[0])
+    monkeypatch.setattr(dw.di, 'scrub', no_scrub)
     monkeypatch.setattr(dw.di, 'run', lambda n, d, o=None, s=None, v=None: real(n, d, {'Enc#': 'keep'}, s, v))
     f = drop(box)
     (res,) = dw.run_once(box, seed=3)
@@ -207,7 +212,7 @@ def test_a_messy_nextgen_report_passes_and_releases_no_name(box):
 
 def test_a_name_left_in_a_self_pay_payer_cell_is_caught(monkeypatch):
     data = nextgen_messy()
-    monkeypatch.setattr(di, 'self_pay', lambda text, counts: text)
+    monkeypatch.setattr(di, 'self_pay', lambda text, counts, also=(): text)
     deid = next(v for k, v in di.run('x.csv', data, None, 7).items() if k.endswith('-deidentified.csv'))
     ok, lines = dw.leak_check('x.csv', data, deid)
     assert not ok and any('self-pay' in l for l in failed(lines)), failed(lines)
@@ -216,7 +221,7 @@ def test_a_name_left_in_a_self_pay_payer_cell_is_caught(monkeypatch):
 def test_a_person_header_beside_a_payer_word_is_caught(monkeypatch):
     data = b'Enc#,Insurance Guarantor,Pay Amt\n' + b''.join(b'%d,SAMPLE GUARANTOR %d,10.00\n' % (100 + n, n) for n in range(25))
     deid = next(v for k, v in di.run('x.csv', data, {'Insurance Guarantor': 'keep'}, 7).items() if k.endswith('-deidentified.csv'))
-    monkeypatch.setattr(di, 'scrub', lambda cell, *args, **kwargs: cell[0])
+    monkeypatch.setattr(di, 'scrub', no_scrub)
     ok, lines = dw.leak_check('x.csv', data, deid)
     assert not ok and any('headers' in l for l in failed(lines)), failed(lines)
 
@@ -352,7 +357,7 @@ def test_a_name_from_any_row_anywhere_in_the_copy_is_caught(monkeypatch):
     sys.path.insert(0, str(ROOT / 'tests'))
     import test_deidentify as T
     name, data = T.across_file()
-    monkeypatch.setattr(di, 'scrub', lambda cell, *args, **kwargs: cell[0])
+    monkeypatch.setattr(di, 'scrub', no_scrub)
     monkeypatch.setattr(di, 'full_names', lambda text, pairs, counts: text, raising=False)
     deid = next(v for k, v in di.run(name, data, None, 7).items() if k.endswith('-deidentified.csv'))
     ok, lines = dw.leak_check(name, data, deid)
@@ -362,7 +367,7 @@ def test_a_name_from_any_row_anywhere_in_the_copy_is_caught(monkeypatch):
 def test_a_street_address_in_the_copy_is_caught(monkeypatch):
     data = b'Enc#,Payer Name,DOS,Pay Amt\n' + b''.join(b'%d,SAMPLE PLAN A 1234 Elm Street,01/%02d/2026,10.00\n' % (100 + n, n + 1)
                                                        for n in range(25))
-    monkeypatch.setattr(di, 'scrub', lambda cell, *args, **kwargs: cell[0])
+    monkeypatch.setattr(di, 'scrub', no_scrub)
     deid = next(v for k, v in di.run('x.csv', data, None, 7).items() if k.endswith('-deidentified.csv'))
     ok, lines = dw.leak_check('x.csv', data, deid)
     assert not ok and any('street address' in l for l in failed(lines)), failed(lines)
@@ -380,7 +385,7 @@ def test_the_restore_key_never_reaches_the_outbox(box, monkeypatch):
         assert 'key' not in p.name, p.name
         text = p.read_text()
         assert 'original value' not in text and not any(orig in text for _, orig, _ in pairs if len(orig) >= 5), p.name
-    monkeypatch.setattr(dw.di, 'scrub', lambda cell, *args, **kwargs: cell[0])
+    monkeypatch.setattr(dw.di, 'scrub', no_scrub)
     real = di.run
     monkeypatch.setattr(dw.di, 'run', lambda n, d, o=None, s=None, v=None: real(n, d, {'Enc#': 'keep'}, s, v))
     drop(box, name='b cpt payment report.csv')
@@ -398,7 +403,7 @@ def test_split_name_columns_are_checked_across_the_copy(monkeypatch):
     sys.path.insert(0, str(ROOT / 'tests'))
     import test_deidentify as T
     name, data = T.split_file()
-    monkeypatch.setattr(di, 'scrub', lambda cell, *args, **kwargs: cell[0])
+    monkeypatch.setattr(di, 'scrub', no_scrub)
     monkeypatch.setattr(di, 'full_names', lambda text, pairs, counts: text)
     deid = next(v for k, v in di.run(name, data, None, 7).items() if k.endswith('-deidentified.csv'))
     ok, lines = dw.leak_check(name, data, deid)
@@ -967,3 +972,47 @@ def test_a_resaved_excel_file_links_with_the_export_it_came_from(box):
     assert a == b and len(a) == 30                                   # every visit, one code, in both keys
     copies = [p.read_text() for p in box['outbox'].iterdir() if p.name.endswith('-deidentified.csv')]
     assert all('99214.0' not in c and '99214' in c for c in copies)
+
+
+# A character that shows nothing beside a date or a number in a kept cell (7<zero-width space>03/14/1962), or inside
+# and beside one: with the de-identifier reading the cell one way only, the leak check reads the raw cell every way
+# and finds what is left in the copy. Made up.
+BESIDE = ['SAMPLE PLAN A 7\u200b03/14/1962', 'SAMPLE PLAN A DOB\u200bMAR 14 1962', 'SAMPLE PLAN A ID 9\u200b123-45-6789',
+          'SAMPLE PLAN A PH 7\u200b512-555-0134', 'SAMPLE PLAN A 7\u200b03/1\u00ad4/1962']
+
+
+def beside_file(cell):
+    lines = ['Enc#,DOS,Payer Name,CPT,Pay Amt'] + ['%d,03/%02d/2026,"%s",99214,82.00' % (
+        9500 + n, n + 1, cell if n % 2 else 'SAMPLE PLAN A') for n in range(12)]
+    return 'report.csv', ('\n'.join(lines) + '\n').encode()
+
+
+@pytest.mark.parametrize('cell', BESIDE)
+def test_a_value_beside_a_character_that_shows_nothing_is_caught_by_the_leak_check_alone(cell, monkeypatch):
+    monkeypatch.setattr(di, 'readings', lambda text, breaks: [di.read_at(text, [])])
+    name, data = beside_file(cell)
+    deid = next(v for k, v in di.run(name, data, None, 7).items() if k.endswith('-deidentified.csv'))
+    assert cell.replace('\u200b', '').replace('\u00ad', '') in deid
+    ok, lines = dw.leak_check(name, data, deid)
+    assert not ok and [l for l in failed(lines) if 'read every way' in l], failed(lines)
+
+
+@pytest.mark.parametrize('cell', BESIDE)
+def test_a_value_beside_a_character_that_shows_nothing_passes_once_replaced(cell):
+    name, data = beside_file(cell)
+    deid = next(v for k, v in di.run(name, data, None, 7).items() if k.endswith('-deidentified.csv'))
+    ok, lines = dw.leak_check(name, data, deid)
+    assert ok, failed(lines)
+
+
+def test_a_cell_with_too_many_characters_that_show_nothing_stops_the_run():
+    """More than the leak check reads every way, in a kept cell or a name cell. Made up."""
+    many = '\u200b'.join('SAMPLEPLANA')
+    for header, cell in (('Payer Name', 'SAMPLE PLAN A ' + many + ' ' + many + ' ' + many + ' ' + many), ('Patient Name', many * 4)):
+        lines = ['Enc#,DOS,Patient Name,Payer Name,CPT,Pay Amt'] + ['%d,03/%02d/2026,%s,%s,99214,82.00' % (
+            9500 + n, n + 1, cell if header == 'Patient Name' and n % 2 else 'SAMPLE PATIENT',
+            cell if header == 'Payer Name' and n % 2 else 'SAMPLE PLAN A') for n in range(12)]
+        data = ('\n'.join(lines) + '\n').encode()
+        deid = next(v for k, v in di.run('report.csv', data, None, 7).items() if k.endswith('-deidentified.csv'))
+        ok, lines = dw.leak_check('report.csv', data, deid)
+        assert not ok and [l for l in failed(lines) if 'every way' in l], (header, failed(lines))

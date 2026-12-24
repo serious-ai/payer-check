@@ -65,8 +65,9 @@ def test_sample_meets_safe_harbor():
     assert 'SAMPLE PATIENT' not in text and 'SMP' not in text and '(805)' not in text and '805-555' not in text
     payers = {r[head.index('Payer Name')] for r in rows}
     assert {'SAMPLE PLAN B EFF [date]', 'SAMPLE PLAN D EFF [date]', 'SAMPLE PLAN C MBR M[number]',
-            'SAMPLE PLAN B GUAR [name]', 'SAMPLE PLAN C GRP OCT 92134'} <= payers
+            'SAMPLE PLAN B GUAR [name]', 'SAMPLE PLAN C GRP OCT 92134', 'SAMPLE PLAN B REF 7[date]'} <= payers
     assert '2048193' not in text and 'JAN2026' not in text and '14.Mar' not in text and 'SAMPLEPATIENT' not in text
+    assert '03/14/2026' not in text
     encs = set(re.findall(r'\b441[0-9]{4}\b', original))
     assert encs and not any(e in text for e in encs), 'an encounter number survived'
     assert not re.search(r'[0-9]{1,2}/[0-9]{1,2}/[0-9]{2,4}', text), 'a full date survived'
@@ -368,7 +369,7 @@ def test_no_header_row_stops():
 
 
 def test_excel_dates_inside_kept_columns_and_bad_serials():
-    assert di.scrub(('46085', date(2026, 3, 4)), {}) == '[date]'
+    assert di.scrub(('46085', date(2026, 3, 4)), {}) == ('[date]', ())
     assert di.serial_ok('46085') and not di.serial_ok('99999999') and not di.serial_ok('1_000') and not di.serial_ok('nan')
 
 
@@ -1724,6 +1725,42 @@ def test_a_code_after_a_month_word_stays_and_a_month_beside_a_day_or_year_goes()
     assert {r[out[0].index('Payer Name')] for r in out[1:]} == {m[1] for m in MONTH_CODES}
 
 
+# A character that shows nothing beside a date, a number or a person label in a kept cell, or inside one: taken out,
+# it could run the value into the word beside it, or put a split one back together, so every rule for kept cells
+# reads the cell both ways. The label rule runs before the name readings, so a third word after a label goes too, and
+# a self-pay cell is read both ways as well. Made up.
+BESIDE = [('SAMPLE PLAN A 7\u200b03/14/1962', 'SAMPLE PLAN A 7[date]'),
+          ('SAMPLE PLAN A DOB\u200bMAR 14 1962', 'SAMPLE PLAN A DOB[date]'),
+          ('SAMPLE PLAN A ID 9\u200b123-45-6789', 'SAMPLE PLAN A ID 9[number]'),
+          ('SAMPLE PLAN A PH 7\u200b512-555-0134', 'SAMPLE PLAN A PH 7[phone]'),
+          ('SAMPLE PLAN A\u200bPatient: Zenna Ambrel', 'SAMPLE PLAN APatient: [name]'),
+          ('SAMPLE PLAN A DOB 03/1\u200b4/1962', 'SAMPLE PLAN A DOB [date]'),
+          ('SAMPLE PLAN A ID 123-4\u00ad5-6789', 'SAMPLE PLAN A ID [number]'),
+          ('SAMPLE PLAN A PH 512-55\u20605-0134', 'SAMPLE PLAN A PH [phone]'),
+          ('SAMPLE PLAN A Pat\u200bient: Zenna Ambrel', 'SAMPLE PLAN A Patient: [name]'),
+          ('SAMPLE PLAN A 7\u200b03/1\u00ad4/1962', 'SAMPLE PLAN A 7[date]'),
+          ('SAMPLE PLAN A zenna\u200b@example.com', 'SAMPLE PLAN A [email]'),
+          ('SAMPLE PLAN A MBR 1234\u200b567', 'SAMPLE PLAN A MBR [number]'),
+          ('Patient: Priya\u200bQuorvel Zed', 'Patient: [name]'),
+          ('CASH\u200bAMBREL', 'Self pay')]
+BESIDE_KEPT = [('ref 1234\u200b5 today', 'ref [number] today'), ('seen 7\u200b03/14/1962', 'seen 7[date]'),
+               ('seen today', 'seen today')]
+
+
+def beside_file():
+    lines = ['Enc#,Patient Name,DOS,Payer Name,CPT,Pay Amt,Remark']
+    for n in range(2 * len(BESIDE)):
+        lines.append('%d,"QUORVEL, PRIYA",03/%02d/2026,"%s",99214,82.00,%s' % (
+            9500 + n, n % 28 + 1, BESIDE[n % len(BESIDE)][0], BESIDE_KEPT[n % len(BESIDE_KEPT)][0]))
+    return 'report.csv', ('\n'.join(lines) + '\n').encode()
+
+
+def test_a_value_beside_or_inside_a_character_that_shows_nothing_is_still_replaced():
+    out = table(pick(di.run(*beside_file(), {'Remark': 'keep'}, 7), '-deidentified.csv'))
+    assert {r[out[0].index('Payer Name')] for r in out[1:]} == {b[1] for b in BESIDE}
+    assert {r[out[0].index('Remark')] for r in out[1:]} == {b[1] for b in BESIDE_KEPT}
+
+
 def bom_mid_file():
     """A byte order mark at the start of a line in the middle of the file, as joining two exports can leave."""
     lines = ['Enc#,DOS,Payer Name,CPT,Pay Amt'] + ['%s%d,03/%02d/2026,SAMPLE PLAN A,99214,82.00' % (
@@ -1768,13 +1805,14 @@ def test_a_visit_number_written_with_a_trailing_zero_gets_one_code():
 NEW_SHAPES = {'out-of-order': out_of_order_xlsx, 'hidden-first': hidden_first_xlsx, 'utf16': utf16_file,
               'repeated-header': repeated_header_file, 'shaped': shaped_file,
               'hidden': hidden_file, 'bom-mid': bom_mid_file, 'resaved': resaved_xlsx,
-              'hidden-between': hidden_between_file, 'windows-1252': windows_file, 'month-codes': month_codes_file}
+              'hidden-between': hidden_between_file, 'windows-1252': windows_file, 'month-codes': month_codes_file,
+              'beside': beside_file}
 
 
 @pytest.mark.parametrize('case', list(NEW_SHAPES))
 def test_page_matches_script_on_files_written_another_way(browser, case):
     name, data = NEW_SHAPES[case]()
-    ov = {'Remark': 'keep'} if case in ('shaped', 'hidden-between') else {}
+    ov = {'Remark': 'keep'} if case in ('shaped', 'hidden-between', 'beside') else {}
     py = di.run(name, data, ov, 42)
     ctx, page, log = open_page(browser, PAGE.as_uri())
     js = page.evaluate("""async ([name, b64, ov]) => {

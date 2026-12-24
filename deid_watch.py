@@ -138,7 +138,8 @@ SELF_PAY_ONLY = re.compile(r'^[\W_]*(?:(?:self|selfpay|cash|private|patient|pt|p
 # Unicode category here, apart from the de-identifier's own list: control (but tab and line breaks), format,
 # private-use, unassigned and surrogate characters, plus the ignorable marks and fillers that sit in other categories.
 # One between two words (Priya<zero-width space>Quorvel) would join them, so the name checks also read each cell with
-# every such character as a space, and fail on either reading.
+# every such character as a space, and fail on either reading. One beside a date or a number (7<zero-width space>
+# 03/14/1962) would run it into the next word, so the pattern checks read each raw kept cell every way too (check 4b).
 UNSEEN_MARKS = re.compile('[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u3164\ufe00-\ufe0f\uffa0\U000e0100-\U000e01ef]')
 
 
@@ -192,6 +193,40 @@ def raw_rows(data):
     return out
 
 
+MOST_CUTS = 32     # a raw cell with more characters that show nothing than this can't be read every way, so it fails
+
+
+def inner_cuts(cell):
+    """Where characters that show nothing came out of a raw cell from between two characters that aren't spaces."""
+    text = cell[0]
+    return [c for c in cell[3] if 0 < c < len(text) and not text[c - 1].isspace() and not text[c].isspace()]
+
+
+def cut_views(cell):
+    """For a raw cell that held characters that show nothing, each way to read it: each one read as nothing or as a
+    space, every combination when there are up to four, otherwise none and all as spaces and each one alone the other
+    way. Each reading comes with, for each of its characters, its offset in the cell's text (-1 for a space put in).
+    None when there are more than MOST_CUTS."""
+    text, cuts = cell[0], inner_cuts(cell)
+    if len(cuts) > MOST_CUTS:
+        return None
+    if len(cuts) <= 4:
+        picks = [[c for k, c in enumerate(cuts) if mask >> k & 1] for mask in range(1 << len(cuts))]
+    else:
+        picks = [[], cuts] + [[c] for c in cuts] + [[c for c in cuts if c != x] for x in cuts]
+    out = []
+    for pick in picks:
+        view, src, at = [], [], 0
+        for c in pick:
+            view.append(text[at:c] + ' ')
+            src += list(range(at, c)) + [-1]
+            at = c
+        view.append(text[at:])
+        src += range(at, len(text))
+        out.append((''.join(view), src))
+    return out
+
+
 def both_ways(cell):
     """A raw cell's text with characters that show nothing taken out, and, if it held any, read as spaces."""
     return cell[0:3:2] if len(cell) > 2 else cell[:1]
@@ -201,7 +236,7 @@ def cut_pieces(cell):
     """For a raw cell that held characters that show nothing, each run of letters they were taken out of, cut at them
     in every way (Zo<soft hyphen>r<soft hyphen>via gives Zo, Zor, Zorvia, r, rvia and via), so a name that reads
     neither with all of them taken out nor with all of them read as spaces (De La<soft hyphen>Zo<soft hyphen>rvia) is
-    still read whole."""
+    still read whole. None when a run holds more than MOST_CUTS."""
     if len(cell) < 4:
         return set()
     text, cuts, out, k = cell[0], cell[3], set(), 0
@@ -210,6 +245,8 @@ def cut_pieces(cell):
         while j < len(text) and (text[j].isalpha() or unicodedata.category(text[j])[0] == 'M'):
             j += 1
         points = [k] + [p for p in cuts if k < p < j] + [j]
+        if len(points) > MOST_CUTS + 2:
+            return None                                 # too many to cut every way, so the name check fails
         if len(points) > 2:
             out |= {text[p:q] for n, p in enumerate(points) for q in points[n + 1:]}
         k = max(j, k + 1)
@@ -425,6 +462,39 @@ def leak_check(name, data, deid_csv, record=None, seed=None, visit_map=None):
                 cols.add(h)
     check('patterns: no number of 6 or more digits outside amount columns', n, ', '.join(sorted(cols)))
 
+    # 4b. the same patterns in each kept raw cell that held characters that show nothing between two others, read
+    # every way (cut_views): what they find in any reading must not reach that column of the copy, so such a character
+    # beside a date or a number (7<zero-width space>03/14/1962) can't hide it from check 4. A cell with too many such
+    # characters to read every way fails.
+    n, cols = 0, set()
+    for i, h in enumerate(rh):
+        if h not in oh:
+            continue
+        j, found = oh.index(h), set()
+        pats = list(PATTERNS.values()) + ([] if amount_header(h) else [LONG_INT])
+        for r in body:
+            cell = r[i]
+            if len(cell) < 4 or MONEY.match(cell[0].strip()) or not inner_cuts(cell):
+                continue
+            views = cut_views(cell)
+            if views is None:
+                n += 1
+                cols.add(h)
+                continue
+            for view, src in views:
+                for pat in pats:
+                    for m in pat.finditer(view):
+                        real = [src[p] for p in range(m.start(), m.end()) if src[p] >= 0]
+                        if real:
+                            found.add(cell[0][real[0]:real[-1] + 1].strip().lower())
+        found.discard('')
+        bad = sum(1 for o in orows if j < len(o) and any(f in o[j].lower() for f in found)) if found else 0
+        if bad:
+            n += bad
+            cols.add(h)
+    check('patterns: none beside a character that shows nothing in a kept raw cell, read every way', n,
+          ', '.join(sorted(cols)))
+
     # 5. columns that held dates in the raw file now hold a 4-digit year or nothing
     n, cols = 0, set()
     for i, h in enumerate(rh):
@@ -508,9 +578,12 @@ def leak_check(name, data, deid_csv, record=None, seed=None, visit_map=None):
         return out
     person_cols = [i for i, h in enumerate(rh) if name_column(h) and h not in kept_same]
     people = set()                                      # (words, whether two joining words together count)
+    too_cut = 0
     for r in every:
         texts = [t for i in person_cols for t in both_ways(r[i])]
-        cut = frozenset(w for i in person_cols for p in cut_pieces(r[i]) for w in name_tokens(p) if w not in joins)
+        pieces = [cut_pieces(r[i]) for i in person_cols]
+        too_cut += sum(1 for ps in pieces if ps is None)
+        cut = frozenset(w for ps in pieces for p in ps or () for w in name_tokens(p) if w not in joins)
         ws = frozenset(w for t in texts for w in name_parts(t)) | cut
         if len(ws) >= 2:
             people.add((ws, True))
@@ -562,6 +635,7 @@ def leak_check(name, data, deid_csv, record=None, seed=None, visit_map=None):
                 n += 1
     check('names: no full name from a raw column of names appears anywhere in the copy (%s names checked)'
           % format(len(people), ','), n)
+    check('names: no name cell holds too many characters that show nothing to read every way', too_cut)
 
     # 9. a kept payer cell that says self pay holds nothing more, such as a guarantor's name
     n, cols = 0, set()

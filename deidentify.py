@@ -668,22 +668,26 @@ def data_row(row, main):
     return 2 * sum(1 for i in main if not is_blank(row[i])) >= len(main)
 
 
-def self_pay(text, counts):
-    """A self-pay payer cell with more words than self pay (SELF PAY, a guarantor's name) becomes Self pay."""
-    seq = words_of(text)
-    ws = set(seq)
-    alone = [w for k, w in enumerate(seq) if w in SELF_PAY and not (k + 1 < len(seq) and seq[k + 1] in SELF_FUNDED)]
-    if not (alone or (ws & SELF_PAY_WHO and ws & SELF_PAY_PAYS)):
-        return text
-    if ws <= SELF_PAY_OK and not re.search(r'[0-9]', text):
-        return text
-    counts['self-pay payer cells with more words than self pay'] = counts.get('self-pay payer cells with more words than self pay', 0) + 1
-    return 'Self pay'
+def self_pay(text, counts, also=()):
+    """A self-pay payer cell with more words than self pay (SELF PAY, a guarantor's name) becomes Self pay, and so does
+    one where any of also says so: the cell's other readings as it was read, where characters that show nothing were
+    taken out from between two letters (CASH<zero-width space>DOE)."""
+    for t in (text,) + tuple(also):
+        seq = words_of(t)
+        ws = set(seq)
+        alone = [w for k, w in enumerate(seq) if w in SELF_PAY and not (k + 1 < len(seq) and seq[k + 1] in SELF_FUNDED)]
+        if not (alone or (ws & SELF_PAY_WHO and ws & SELF_PAY_PAYS)):
+            continue
+        if ws <= SELF_PAY_OK and not re.search(r'[0-9]', t):
+            continue
+        counts['self-pay payer cells with more words than self pay'] = counts.get('self-pay payer cells with more words than self pay', 0) + 1
+        return 'Self pay'
+    return text
 
 
-def capitals(text, hide):
-    """Every word of two or more letters with a capital in it becomes [name], except a sentence's first word when
-    only its first letter is a capital (Paid as billed)."""
+def capital_spans(text):
+    """Where each word of two or more letters with a capital in it sits, except a sentence's first word when only its
+    first letter is a capital (Paid as billed). Each becomes [name]."""
     out, at, first = [], 0, True
     for m in NAME_WORD.finditer(text):
         w = m.group(0)
@@ -691,10 +695,10 @@ def capitals(text, hide):
             first = True
         letters = list(unicodedata.normalize('NFC', w))
         title = len(letters) and ''.join(letters[1:]) == ''.join(letters[1:]).lower()
-        out.append(text[at:m.start()])
-        out.append(hide() if len(letters) >= 2 and w != w.lower() and not (first and title) else w)
+        if len(letters) >= 2 and w != w.lower() and not (first and title):
+            out.append(m.span())
         at, first = m.end(), False
-    return ''.join(out) + text[at:]
+    return out
 
 
 def counted_words(text):
@@ -756,10 +760,11 @@ def read_at(text, spaces):
 
 
 def readings(text, breaks):
-    """The ways to read a cell's text where characters that show nothing were taken out from between two letters
-    (breaks, from hidden_breaks): each one read as nothing, as inside a word (Pri<zero-width space>ya), or as a space,
-    as between two words (Priya<zero-width space>Quorvel). Every combination when a cell has up to four, otherwise
-    all as nothing or all as spaces. Each reading is a pair from read_at. The first reading is text as it is."""
+    """The ways to read a cell's text where characters that show nothing were taken out (breaks, from hidden_breaks):
+    each one read as nothing, as inside a word or a number (Pri<zero-width space>ya, 03/1<zero-width space>4/1962), or
+    as a space, as between two (Priya<zero-width space>Quorvel, 7<zero-width space>03/14/1962). Every combination when
+    a cell has up to four, otherwise all as nothing or all as spaces. Each reading is a pair from read_at. The first
+    reading is text as it is."""
     if len(breaks) <= 4:
         picks = [[b for k, b in enumerate(breaks) if mask >> k & 1] for mask in range(1 << len(breaks))]
     else:
@@ -767,15 +772,18 @@ def readings(text, breaks):
     return [read_at(text, pick) for pick in picks]
 
 
+MOST_BREAKS = 32       # name_reading leaves a word with more than this many alone, since its cost grows with their cube
+
+
 def name_reading(text, breaks, names, most=False):
     """The offsets among breaks to read as spaces so that as many letters of each word of text as can be fall in words
     of the file's names, so a cell with many characters that show nothing, inside two names and between them, still
     reads as two names. A tie parts a word fewer times or, with most, into more words of names first (DE LA ZORVIA
-    rather than DE LAZORVIA, where the file's names hold both)."""
+    rather than DE LAZORVIA, where the file's names hold both). A word with more than MOST_BREAKS is left as it is."""
     out = []
     for m in NAME_WORD.finditer(text):
         points = [m.start()] + [b for b in breaks if m.start() < b < m.end()] + [m.end()]
-        if len(points) == 2:
+        if len(points) == 2 or len(points) > MOST_BREAKS + 2:
             continue
         best = [(0, 0, 0, [])] + [None] * (len(points) - 1)     # for each start of the word: (letters, words, -parts, offsets)
         for j in range(1, len(points)):
@@ -794,15 +802,17 @@ def name_reading(text, breaks, names, most=False):
 def cell_texts(cell):
     """A cell's text and, when characters that show nothing were taken out from between two of its letters, its
     other readings."""
-    return [cell[0]] if len(cell) < 3 else [t for t, _ in readings(cell[0], cell[2])]
+    return [cell[0]] if len(cell) < 3 else [t for t, _ in readings(cell[0], letter_breaks(cell[0], cell[2]))]
 
 
 def hidden_names(text, breaks, pairs, names, single, counts):
-    """A kept cell's text where characters that show nothing were taken out from between two letters (at breaks),
-    looked at in its other readings and in the two name_reading gives, so a name that only such characters joined or
-    split is still found. A name found in any reading becomes [name]: with single (a column kept by hand) any word of
-    a name, otherwise two words of one row's names, as full_names finds them. The other rules then run on the text as
-    usual."""
+    """A kept cell's text, after scrub, where characters that show nothing were taken out (at breaks), looked at in
+    the other readings of those between two letters and in the two name_reading gives, so a name that only such
+    characters joined or split is still found. A name found in any reading becomes [name]: with single (a column kept
+    by hand) any word of a name, otherwise two words of one row's names, as full_names finds them."""
+    breaks = letter_breaks(text, breaks)
+    if not breaks:
+        return text
     marked = set()
     views = readings(text, breaks)[1:] + [read_at(text, name_reading(text, breaks, names, most)) for most in (False, True)]
     for view, src in views:
@@ -826,45 +836,85 @@ def hidden_names(text, breaks, pairs, names, single, counts):
     return ''.join(out)
 
 
+def each_way(pat, text, breaks, keep=False):
+    """Where pat matches text in any of its readings (see readings), as spans of text in order, from the end of the
+    match's first group with keep (a label stays before the name it replaces), and as one span where matches found in
+    different readings overlap."""
+    if not breaks:
+        return [((m.end(1) if keep else m.start()), m.end()) for m in pat.finditer(text)]
+    found = []
+    for view, src in readings(text, breaks):
+        for m in pat.finditer(view):
+            real = [src[p] for p in range((m.end(1) if keep else m.start()), m.end()) if src[p] >= 0]
+            if real:
+                found.append((real[0], real[-1] + 1))
+    spans = []
+    for start, end in sorted(found):
+        if spans and start < spans[-1][1]:
+            spans[-1] = (spans[-1][0], max(end, spans[-1][1]))
+        else:
+            spans.append((start, end))
+    return spans
+
+
+def put_in(text, breaks, spans, repl):
+    """text with each of spans (in order, apart) replaced by repl, and breaks moved to fit: one inside a span goes
+    with it."""
+    out, at = [], 0
+    for start, end in spans:
+        out += [text[at:start], repl]
+        at = end
+    out.append(text[at:])
+    moved, k, shift = [], 0, 0
+    for b in breaks:
+        while k < len(spans) and spans[k][1] <= b:
+            shift += len(repl) - (spans[k][1] - spans[k][0])
+            k += 1
+        if k == len(spans) or b <= spans[k][0]:
+            moved.append(b + shift)
+    return ''.join(out), tuple(moved)
+
+
 def scrub(cell, counts, amounts=False, names=None, runs=True, short=False, streets=False):
     """A kept cell with any date, phone, email, link or long number inside it replaced, and capitalized words after a
     person label and a colon. An Excel date cell becomes [date]. A plain amount passes through, and in an amount column
     so does any number. With streets (a column kept by hand or a payer column), a street address or PO box becomes
     [address]. With short (a column kept by hand), numbers of 4 or 5 digits become [number] too. With names (the words
     of every name in the file's name columns), each of those words becomes [name], and unless runs is False so does a
-    capitalized full name and any other word with a capital in it that doesn't open a sentence."""
-    text = cell[0]
+    capitalized full name and any other word with a capital in it that doesn't open a sentence. Where characters that
+    show nothing were taken out of the cell (its third part, from hidden_breaks), each rule but the name rules reads
+    it every way (see each_way), so one beside a date or inside one can't hide it. The name rules read it as it is,
+    where a word that such a character joined to another still has its capital, and hidden_names reads it the other
+    ways afterwards. Returns the text and those offsets, moved to fit it."""
+    text, breaks = cell[0], (cell[2] if len(cell) > 2 else ())
     if cell[1] is not None:
         counts['dates'] = counts.get('dates', 0) + 1
-        return '[date]'
+        return '[date]', ()
     if not short and (AMOUNT_LIKE.match(text.strip()) or (amounts and NUMBER.match(text.strip()))):
-        return text
-    for pat, repl, what in INLINE:
-        if what == 'street addresses' and not streets:   # a code, provider or place cell keeps CT, DR or St
-            continue
-        text, n = pat.subn(repl, text)
-        if n:
-            counts[what] = counts.get(what, 0) + n
-    text, n = LABELED.subn(lambda m: m.group(1) + '[name]', text)
-    if n:
-        counts['labeled names'] = counts.get('labeled names', 0) + n
+        return text, breaks
+    rules = [(pat, repl, what, False) for pat, repl, what in INLINE
+             if streets or what != 'street addresses']   # a code, provider or place cell keeps CT, DR or St
+    rules.append((LABELED, '[name]', 'labeled names', True))
     if short:
-        text, n = SHORT_NUMBER.subn(lambda m: m.group(1) + '[number]', text)
-        if n:
-            counts['numbers of 4 or 5 digits'] = counts.get('numbers of 4 or 5 digits', 0) + n
+        rules.append((SHORT_NUMBER, '[number]', 'numbers of 4 or 5 digits', True))
+    for pat, repl, what, keep in rules:
+        spans = each_way(pat, text, breaks, keep)
+        if spans:
+            text, breaks = put_in(text, breaks, spans, repl)
+            counts[what] = counts.get(what, 0) + len(spans)
     if names is not None:
-        n = [0]
-
-        def hide(m=None):
-            n[0] += 1
-            return '[name]'
-        text = NAME_WORD.sub(lambda m: hide(m) if key(m.group(0)) in names else m.group(0), text)
+        n = 0
+        finds = [lambda t: [m.span() for m in NAME_WORD.finditer(t) if key(m.group(0)) in names]]
         if runs:
-            text = NAME_RUN.sub(lambda m: m.group(1) + hide(m), text)
-            text = capitals(text, hide)
-        if n[0]:
-            counts['names'] = counts.get('names', 0) + n[0]
-    return text
+            finds += [lambda t: [(m.end(1), m.end()) for m in NAME_RUN.finditer(t)], capital_spans]
+        for find in finds:
+            spans = find(text)
+            if spans:
+                text, breaks = put_in(text, breaks, spans, '[name]')
+                n += len(spans)
+        if n:
+            counts['names'] = counts.get('names', 0) + n
+    return text, breaks
 
 
 SECOND_DATE = ('a second date. The days column carries the gap, and this year beside the service year could narrow '
@@ -884,6 +934,7 @@ ODD_SPACES = re.compile(r'[\x0b\x0c\x1c-\x1f\x85\u00a0\u1680\u2000-\u200a\u2028\
 
 HIDDEN_RUN = re.compile(HIDDEN_CHARS.pattern + '+')
 LETTER = re.compile('[%s]' % LETTERS)
+SPACE_CHAR = re.compile('[ \t\n\r]|' + ODD_SPACES.pattern)        # what clean leaves as a space, a tab or a line break
 
 
 def clean(v):
@@ -891,20 +942,26 @@ def clean(v):
 
 
 def hidden_breaks(v):
-    """The offsets in clean(v) where clean took characters that show nothing out from between two letters. Such a
-    character can sit inside a word or between two, so the name checks read the cell both ways (see readings)."""
+    """The offsets in clean(v) where clean took characters that show nothing out from between two characters that
+    aren't spaces. Such a character can sit inside a word or a number or between two, so the rules for kept cells and
+    the name checks read the cell both ways (see readings)."""
     parts = HIDDEN_RUN.split(v)
     out, at = [], 0
     for k in range(len(parts) - 1):
         at += len(parts[k])
-        if parts[k] and parts[k + 1] and LETTER.match(parts[k][-1]) and LETTER.match(parts[k + 1][0]):
+        if parts[k] and parts[k + 1] and not SPACE_CHAR.match(parts[k][-1]) and not SPACE_CHAR.match(parts[k + 1][0]):
             out.append(at)
     return tuple(out)
 
 
+def letter_breaks(text, breaks):
+    """The breaks that sit between two letters of text, the ones that can run two words of a name together."""
+    return [b for b in breaks if LETTER.match(text[b - 1]) and LETTER.match(text[b])]
+
+
 def read_rows(data):
     """(rows, sheet name) from an Excel file, (rows, None) from a CSV, every cell cleaned. A cell that had characters
-    that show nothing taken out from between two letters carries their offsets (hidden_breaks) as a third part. A file
+    that show nothing taken out from between two others carries their offsets (hidden_breaks) as a third part. A file
     the reader can't read stops with UNREADABLE, which quotes nothing from it, since a parser's own error can quote a
     cell."""
     if data[:2] == b'PK':
@@ -1122,14 +1179,15 @@ def run(filename, data, overrides=None, seed=None, visit_map=None):
                 m = re.match(r'\s*([0-9]+)', v) if cell[1] is None else None
                 v = ('90+' if int(m.group(1)) > 89 else m.group(1)) if m else ''
             else:
-                if len(cell) > 2 and cell[1] is None and (names if c['scan'] else pairs):
-                    cell = (hidden_names(v, cell[2], pairs, names, c['scan'], inline), None)
-                v = scrub(cell, inline, c['reason'] == 'an amount or count', names if c['scan'] else None, c['runs'],
-                          c['scan'], c['scan'] or c['payer'])
+                v, breaks = scrub(cell, inline, c['reason'] == 'an amount or count', names if c['scan'] else None,
+                                  c['runs'], c['scan'], c['scan'] or c['payer'])
+                if breaks and (names if c['scan'] else pairs):
+                    v = hidden_names(v, breaks, pairs, names, c['scan'], inline)
                 if not c['scan'] and pairs:
                     v = full_names(v, pairs, inline)
                 if c['payer']:
-                    v = self_pay(v, inline)
+                    lb = letter_breaks(cell[0], cell[2]) if len(cell) > 2 and cell[1] is None else ()
+                    v = self_pay(v, inline, [t for t, _ in readings(cell[0], lb)[1:]] if lb else ())
                 if c['codes']:
                     v = codes_only(v, inline)
             out.append(v)

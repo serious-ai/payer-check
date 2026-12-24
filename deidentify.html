@@ -130,7 +130,7 @@ ul.plain li{margin:0 0 10px}
 <div class="num">1</div>
 <div>
 <h3>Choose the report</h3>
-<p>A CSV or Excel (.xlsx) export straight from your billing system, as is. Title rows above the column headers are fine, and so are total and footer lines below the data, which are left out. For an Excel file, the first visible sheet is read. Characters that show nothing are taken out of every cell (control and format characters, such as a zero-width space or a soft hyphen, and the rest of what Unicode lists as default-ignorable), and other kinds of space read as a space. Taken out from between two letters, such a character could run two words of a name together, so the name checks read each one both ways, as nothing and as a space. A CSV that isn't UTF-8 is read as Windows-1252, so its curly quotes, dashes and symbols stay what they are. The saved files are named from a short list of report words (like cpt-payment-report), never from your file's name, which could hold a patient's name.</p>
+<p>A CSV or Excel (.xlsx) export straight from your billing system, as is. Title rows above the column headers are fine, and so are total and footer lines below the data, which are left out. For an Excel file, the first visible sheet is read. Characters that show nothing are taken out of every cell (control and format characters, such as a zero-width space or a soft hyphen, and the rest of what Unicode lists as default-ignorable), and other kinds of space read as a space. Taken out, such a character could run two words of a name together, or a date or a number into the word beside it, so every rule for kept cells and the name checks read each one both ways, as nothing and as a space. A word run into a name that way can be replaced with it. A CSV that isn't UTF-8 is read as Windows-1252, so its curly quotes, dashes and symbols stay what they are. The saved files are named from a short list of report words (like cpt-payment-report), never from your file's name, which could hold a patient's name.</p>
 <div class="row">
 <label class="pick btn" for="report-file">Choose the report</label><input id="report-file" type="file" accept=".csv,.xlsx,.txt,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet">
 </div>
@@ -425,16 +425,22 @@ ul.plain li{margin:0 0 10px}
   var HIDDEN_CHARS = /[\x00-\x08\x0e-\x1b\x7f-\x84\x86-\x9f\u00ad\u034f\u0600-\u0605\u061c\u06dd\u070f\u0890\u0891\u08e2\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u202a-\u202e\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufffb\u{110bd}\u{110cd}\u{13430}-\u{1343f}\u{1bca0}-\u{1bca3}\u{1d173}-\u{1d17a}\u{e0000}-\u{e0fff}]/gu;
   var ODD_SPACES = /[\x0b\x0c\x1c-\x1f\x85\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]/g;
   function clean(v) { return v.replace(HIDDEN_CHARS, '').replace(ODD_SPACES, ' '); }
-  /* The offsets in clean(v) where clean took characters that show nothing out from between two letters. Such a
-     character can sit inside a word or between two, so the name checks read the cell both ways (see readings). */
+  /* The offsets in clean(v) where clean took characters that show nothing out from between two characters that
+     aren't spaces. Such a character can sit inside a word or a number or between two, so the rules for kept cells and
+     the name checks read the cell both ways (see readings). */
   var HIDDEN_RUN = new RegExp(HIDDEN_CHARS.source + '+', 'u'), LETTER_END = /[\p{L}\p{M}]$/u, LETTER_START = /^[\p{L}\p{M}]/u;
+  var SPACE_END = new RegExp('(?:[ \\t\\n\\r]|' + ODD_SPACES.source + ')$'), SPACE_START = new RegExp('^(?:[ \\t\\n\\r]|' + ODD_SPACES.source + ')');
   function hiddenBreaks(v) {
     var parts = v.split(HIDDEN_RUN), out = [], at = 0;
     for (var k = 0; k + 1 < parts.length; k++) {
       at += parts[k].length;
-      if (parts[k] && parts[k + 1] && LETTER_END.test(parts[k]) && LETTER_START.test(parts[k + 1])) out.push(at);
+      if (parts[k] && parts[k + 1] && !SPACE_END.test(parts[k]) && !SPACE_START.test(parts[k + 1])) out.push(at);
     }
     return out;
+  }
+  /* The breaks that sit between two letters of text, the ones that can run two words of a name together. */
+  function letterBreaks(text, breaks) {
+    return breaks.filter(function (b) { return LETTER_END.test(text.slice(Math.max(0, b - 2), b)) && LETTER_START.test(text.slice(b, b + 2)); });
   }
 
   /* A value as it is coded: trimmed, and a whole number without a trailing .0, so 12345 from one export and 12345.0
@@ -718,28 +724,35 @@ ul.plain li{margin:0 0 10px}
     if (row.filter(function (c) { return !isBlank(c); }).length <= 1) return false;
     return 2 * main.filter(function (i) { return !isBlank(row[i]); }).length >= main.length;
   }
-  /* A self-pay payer cell with more words than self pay (SELF PAY, a guarantor's name) becomes Self pay. */
-  function selfPay(text, counts) {
-    var ws = wordsOf(text);
-    var alone = ws.filter(function (w, k) { return SELF_PAY[w] && !(k + 1 < ws.length && SELF_FUNDED[ws[k + 1]]); });
-    if (!(alone.length || (hits(ws, SELF_PAY_WHO).length && hits(ws, SELF_PAY_PAYS).length))) return text;
-    if (ws.every(function (w) { return SELF_PAY_OK[w]; }) && !/[0-9]/.test(text)) return text;
-    var k = 'self-pay payer cells with more words than self pay';
-    counts[k] = (counts[k] || 0) + 1;
-    return 'Self pay';
+  /* A self-pay payer cell with more words than self pay (SELF PAY, a guarantor's name) becomes Self pay, and so does
+     one where any of also says so: the cell's other readings as it was read, where characters that show nothing were
+     taken out from between two letters (CASH<zero-width space>DOE). */
+  function selfPay(text, counts, also) {
+    var texts = [text].concat(also || []);
+    for (var t = 0; t < texts.length; t++) {
+      var ws = wordsOf(texts[t]);
+      var alone = ws.filter(function (w, k) { return SELF_PAY[w] && !(k + 1 < ws.length && SELF_FUNDED[ws[k + 1]]); });
+      if (!(alone.length || (hits(ws, SELF_PAY_WHO).length && hits(ws, SELF_PAY_PAYS).length))) continue;
+      if (ws.every(function (w) { return SELF_PAY_OK[w]; }) && !/[0-9]/.test(texts[t])) continue;
+      var k = 'self-pay payer cells with more words than self pay';
+      counts[k] = (counts[k] || 0) + 1;
+      return 'Self pay';
+    }
+    return text;
   }
-  /* Every word of two or more letters with a capital in it becomes [name], except a sentence's first word when
-     only its first letter is a capital (Paid as billed). */
-  function capitals(text, hide) {
-    var at = 0, first = true;
-    return text.replace(NAME_WORD, function (w, offset) {
-      if (/[.!?\n]/.test(text.slice(at, offset))) first = true;
+  /* Where each word of two or more letters with a capital in it sits, except a sentence's first word when only its
+     first letter is a capital (Paid as billed). Each becomes [name]. */
+  function capitalSpans(text) {
+    var out = [], at = 0, first = true, m, re = new RegExp(NAME_WORD.source, 'gu');
+    while ((m = re.exec(text)) !== null) {
+      var w = m[0];
+      if (/[.!?\n]/.test(text.slice(at, m.index))) first = true;
       var letters = Array.from(w.normalize('NFC')), rest = letters.slice(1).join('');
       var title = letters.length > 0 && rest === rest.toLowerCase();
-      var out = letters.length >= 2 && w !== w.toLowerCase() && !(first && title) ? hide() : w;
-      at = offset + w.length; first = false;
-      return out;
-    });
+      if (letters.length >= 2 && w !== w.toLowerCase() && !(first && title)) out.push([m.index, m.index + w.length]);
+      at = m.index + w.length; first = false;
+    }
+    return out;
   }
   /* Two counted words of one row's names from the file's name columns, side by side or with one middle name
      between (and only spaces, commas, periods, hyphens, apostrophes or initials otherwise), become [name]. A second
@@ -782,10 +795,6 @@ ul.plain li{margin:0 0 10px}
     spans.forEach(function (x) { out += text.slice(at, x[0]) + '[name]'; at = x[1]; });
     return out + text.slice(at);
   }
-  /* The ways to read a cell's text where characters that show nothing were taken out from between two letters
-     (breaks, from hiddenBreaks): each one read as nothing, as inside a word, or as a space, as between two words. Every
-     combination when a cell has up to four, otherwise all as nothing or all as spaces. Each reading is its text and,
-     for each of its characters, that character's offset in text (-1 for a space put in). The first is text as it is. */
   /* text with a space put in at each of the offsets spaces (in order), and, for each character of the result, that
      character's offset in text (-1 for a space put in). */
   function readAt(text, spaces) {
@@ -795,6 +804,10 @@ ul.plain li{margin:0 0 10px}
     for (p = at; p < text.length; p++) src.push(p);
     return [s, src];
   }
+  /* The ways to read a cell's text where characters that show nothing were taken out (breaks, from hiddenBreaks):
+     each one read as nothing, as inside a word or a number, or as a space, as between two. Every combination when a
+     cell has up to four, otherwise all as nothing or all as spaces. Each reading is a pair from readAt. The first is
+     text as it is. */
   function readings(text, breaks) {
     var picks = [];
     if (breaks.length <= 4) {
@@ -804,13 +817,16 @@ ul.plain li{margin:0 0 10px}
   }
   /* The offsets among breaks to read as spaces so that as many letters of each word of text as can be fall in words
      of the file's names, so a cell with many characters that show nothing, inside two names and between them, still
-     reads as two names. A tie parts a word fewer times. */
+     reads as two names. A tie parts a word fewer times or, with most, into more words of names first (DE LA ZORVIA
+     rather than DE LAZORVIA, where the file's names hold both). A word with more than MOST_BREAKS is left as it is,
+     since the cost grows with their cube. */
+  var MOST_BREAKS = 32;
   function nameReading(text, breaks, names, most) {
     var out = [], m, re = new RegExp(NAME_WORD.source, 'gu');
     while ((m = re.exec(text)) !== null) {
       var a = m.index, e = a + m[0].length;
       var points = [a].concat(breaks.filter(function (b) { return a < b && b < e; }), [e]);
-      if (points.length === 2) continue;
+      if (points.length === 2 || points.length > MOST_BREAKS + 2) continue;
       var best = [[0, 0, 0, []]];   /* for each start of the word: letters, words, -parts, offsets */
       for (var j = 1; j < points.length; j++) {
         best.push(null);
@@ -824,12 +840,14 @@ ul.plain li{margin:0 0 10px}
     }
     return out;
   }
-  function cellTexts(cell) { return cell.length < 3 ? [cell[0]] : readings(cell[0], cell[2]).map(function (x) { return x[0]; }); }
-  /* A kept cell's text where characters that show nothing were taken out from between two letters (at breaks), looked
-     at in its other readings and in the two nameReading gives, so a name that only such characters joined or split is
-     still found. A name found in any reading becomes [name]: with single (a column kept by hand) any word of a name,
-     otherwise two words of one row's names, as fullNames finds them. The other rules then run on the text as usual. */
+  function cellTexts(cell) { return cell.length < 3 ? [cell[0]] : readings(cell[0], letterBreaks(cell[0], cell[2])).map(function (x) { return x[0]; }); }
+  /* A kept cell's text, after scrub, where characters that show nothing were taken out (at breaks), looked at in the
+     other readings of those between two letters and in the two nameReading gives, so a name that only such characters
+     joined or split is still found. A name found in any reading becomes [name]: with single (a column kept by hand) any
+     word of a name, otherwise two words of one row's names, as fullNames finds them. */
   function hiddenNames(text, breaks, pairs, names, single, counts) {
+    breaks = letterBreaks(text, breaks);
+    if (!breaks.length) return text;
     var marked = {}, any = false;
     var views = readings(text, breaks).slice(1).concat([false, true].map(function (most) { return readAt(text, nameReading(text, breaks, names, most)); }));
     views.forEach(function (x) {
@@ -847,34 +865,78 @@ ul.plain li{margin:0 0 10px}
     counts.names = (counts.names || 0) + n;
     return out;
   }
-  function scrub(cell, counts, amounts, names, runs, short, streets) {
-    var text = cell[0];
-    if (cell[1] !== null) { counts.dates = (counts.dates || 0) + 1; return '[date]'; }
-    if (!short && (AMOUNT_LIKE.test(text.trim()) || (amounts && NUMBER.test(text.trim())))) return text;
-    INLINE.forEach(function (p) {
-      if (p[2] === 'street addresses' && !streets) return;   /* a code, provider or place cell keeps CT, DR or St */
-      var n = 0;
-      text = text.replace(p[0], function () { n++; return p[1]; });
-      if (n) counts[p[2]] = (counts[p[2]] || 0) + n;
-    });
-    var l = 0;
-    text = text.replace(LABELED, function (m, label) { l++; return label + '[name]'; });
-    if (l) counts['labeled names'] = (counts['labeled names'] || 0) + l;
-    if (short) {
-      var s = 0;
-      text = text.replace(SHORT_NUMBER, function (m, before) { s++; return before + '[number]'; });
-      if (s) counts['numbers of 4 or 5 digits'] = (counts['numbers of 4 or 5 digits'] || 0) + s;
-    }
-    if (names) {
-      var k = 0, hide = function () { k++; return '[name]'; };
-      text = text.replace(NAME_WORD, function (w) { return names[key(w)] ? hide() : w; });
-      if (runs) {
-        text = text.replace(NAME_RUN, function (m, before) { k++; return before + '[name]'; });
-        text = capitals(text, hide);
+  /* Where pat matches text in any of its readings (see readings), as spans of text in order, from the end of the
+     match's first group with keep (a label stays before the name it replaces), and as one span where matches found in
+     different readings overlap. */
+  function eachWay(pat, text, breaks, keep) {
+    var views = breaks.length ? readings(text, breaks) : [[text, null]], found = [];
+    views.forEach(function (x) {
+      var view = x[0], src = x[1], m, re = new RegExp(pat.source, pat.flags.indexOf('g') < 0 ? pat.flags + 'g' : pat.flags);
+      while ((m = re.exec(view)) !== null) {
+        if (m[0] === '') { re.lastIndex++; continue; }
+        var a = keep ? m.index + m[1].length : m.index, e = m.index + m[0].length;
+        if (!src) { found.push([a, e]); continue; }
+        var first = -1, last = -1;
+        for (var p = a; p < e; p++) if (src[p] >= 0) { if (first < 0) first = src[p]; last = src[p]; }
+        if (first >= 0) found.push([first, last + 1]);
       }
-      if (k) counts.names = (counts.names || 0) + k;
+    });
+    if (!breaks.length) return found;
+    found.sort(function (x, y) { return x[0] - y[0] || x[1] - y[1]; });
+    var spans = [];
+    found.forEach(function (x) {
+      if (spans.length && x[0] < spans[spans.length - 1][1]) spans[spans.length - 1][1] = Math.max(x[1], spans[spans.length - 1][1]);
+      else spans.push([x[0], x[1]]);
+    });
+    return spans;
+  }
+  /* text with each of spans (in order, apart) replaced by repl, and breaks moved to fit: one inside a span goes with it. */
+  function putIn(text, breaks, spans, repl) {
+    var out = '', at = 0, moved = [], k = 0, shift = 0;
+    spans.forEach(function (x) { out += text.slice(at, x[0]) + repl; at = x[1]; });
+    out += text.slice(at);
+    breaks.forEach(function (b) {
+      while (k < spans.length && spans[k][1] <= b) { shift += repl.length - (spans[k][1] - spans[k][0]); k++; }
+      if (k === spans.length || b <= spans[k][0]) moved.push(b + shift);
+    });
+    return [out, moved];
+  }
+  /* A kept cell with any date, phone, email, link or long number inside it replaced, and capitalized words after a
+     person label and a colon; see the script's scrub. Where characters that show nothing were taken out of the cell
+     (its third part, from hiddenBreaks), each rule but the name rules reads it every way (see eachWay). The name rules
+     read it as it is, and hiddenNames reads it the other ways afterwards. Returns the text and those offsets, moved to
+     fit it. */
+  function scrub(cell, counts, amounts, names, runs, short, streets) {
+    var text = cell[0], breaks = cell.length > 2 ? cell[2] : [];
+    if (cell[1] !== null) { counts.dates = (counts.dates || 0) + 1; return ['[date]', []]; }
+    if (!short && (AMOUNT_LIKE.test(text.trim()) || (amounts && NUMBER.test(text.trim())))) return [text, breaks];
+    var rules = INLINE.filter(function (p) { return streets || p[2] !== 'street addresses'; })   /* a code, provider or place cell keeps CT, DR or St */
+      .map(function (p) { return [p[0], p[1], p[2], false]; });
+    rules.push([LABELED, '[name]', 'labeled names', true]);
+    if (short) rules.push([SHORT_NUMBER, '[number]', 'numbers of 4 or 5 digits', true]);
+    rules.forEach(function (r) {
+      var spans = eachWay(r[0], text, breaks, r[3]);
+      if (!spans.length) return;
+      var x = putIn(text, breaks, spans, r[1]);
+      text = x[0]; breaks = x[1];
+      counts[r[2]] = (counts[r[2]] || 0) + spans.length;
+    });
+    if (names) {
+      var n = 0, finds = [function (t) {
+        var out = [], m, re = new RegExp(NAME_WORD.source, 'gu');
+        while ((m = re.exec(t)) !== null) if (names[key(m[0])]) out.push([m.index, m.index + m[0].length]);
+        return out;
+      }];
+      if (runs) finds.push(function (t) { return eachWay(NAME_RUN, t, [], true); }, capitalSpans);
+      finds.forEach(function (find) {
+        var spans = find(text);
+        if (!spans.length) return;
+        var x = putIn(text, breaks, spans, '[name]');
+        text = x[0]; breaks = x[1]; n += spans.length;
+      });
+      if (n) counts.names = (counts.names || 0) + n;
     }
-    return text;
+    return [text, breaks];
   }
   function pad(n, w) { n = String(n); while (n.length < w) n = '0' + n; return n; }
   function fmt(n) { return n.toLocaleString('en-US'); }
@@ -889,7 +951,7 @@ ul.plain li{margin:0 0 10px}
       return Promise.resolve().then(function () { return readXlsx(u8); }).catch(function () { throw new Error(UNREADABLE); });
     });
     return read.then(function (got) {
-      var rows = got.rows.map(function (r) {   /* a cell that had characters that show nothing between two letters carries where */
+      var rows = got.rows.map(function (r) {   /* a cell that had characters that show nothing between two others carries where */
         return r.map(function (c) { var t = clean(c[0]), b = t !== c[0] ? hiddenBreaks(c[0]) : []; return b.length ? [t, c[1], b] : [t, c[1]]; });
       }), sheet = got.sheet;
       if (!rows.length) throw new Error(NO_ROWS);
@@ -1007,10 +1069,14 @@ ul.plain li{margin:0 0 10px}
             var m = cell[1] === null ? /^\s*([0-9]+)/.exec(v) : null;
             v = m ? (parseInt(m[1], 10) > 89 ? '90+' : m[1]) : '';
           } else {
-            if (cell.length > 2 && cell[1] === null && (c.scan ? anyName : anyPair)) cell = [hiddenNames(v, cell[2], pairs, names, c.scan, inline), null];
-            v = scrub(cell, inline, c.reason === 'an amount or count', c.scan ? names : null, c.runs, c.scan, c.scan || c.payer);
+            var x = scrub(cell, inline, c.reason === 'an amount or count', c.scan ? names : null, c.runs, c.scan, c.scan || c.payer);
+            v = x[0];
+            if (x[1].length && (c.scan ? anyName : anyPair)) v = hiddenNames(v, x[1], pairs, names, c.scan, inline);
             if (!c.scan && anyPair) v = fullNames(v, pairs, inline);
-            if (c.payer) v = selfPay(v, inline);
+            if (c.payer) {
+              var lb = cell.length > 2 && cell[1] === null ? letterBreaks(cell[0], cell[2]) : [];
+              v = selfPay(v, inline, lb.length ? readings(cell[0], lb).slice(1).map(function (y) { return y[0]; }) : []);
+            }
             if (c.codes) v = codesOnly(v, inline);
           }
           out.push(v);

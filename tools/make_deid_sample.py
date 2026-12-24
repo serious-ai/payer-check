@@ -41,6 +41,8 @@ def rows():
             payer += ' GUAR SAMPLE\u200bPATIENT'     # the patient's name typed in, a zero-width space joining its words
         elif e == 26:
             payer += ' GRP OCT 92134'                # a group code after a month word, which isn't a date
+        elif e == 29:
+            payer += ' REF 7\u200b03/14/2026'        # a date typed beside a number, a zero-width space between them
         dos = date(2025, 11, 21) + timedelta(days=rnd.randrange(0, 360))
         pay = dos + timedelta(days=rnd.randrange(9, 75))
         age = 92 if e == 7 else rnd.randrange(19, 88)
