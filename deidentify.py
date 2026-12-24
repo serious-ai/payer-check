@@ -883,11 +883,11 @@ def scrub(cell, counts, amounts=False, names=None, runs=True, short=False, stree
     payer column), a street address or PO box becomes [address]. With short (a column kept by hand), numbers of 4 or 5
     digits become [number] too. With names (the words of every name in the file's name columns), each of those words
     becomes [name], and unless runs is False so does a capitalized full name and any other word with a capital in it
-    that doesn't open a sentence. Where characters that
-    show nothing were taken out of the cell (its third part, from hidden_breaks), each rule but the name rules reads
-    it every way (see each_way), so one beside a date or inside one can't hide it. The name rules read it as it is,
-    where a word that such a character joined to another still has its capital, and hidden_names reads it the other
-    ways afterwards. Returns the text and those offsets, moved to fit it."""
+    that doesn't open a sentence. Where characters that show nothing were taken out of the cell (its third part, from
+    hidden_breaks), each rule but the name rules reads it in each of its readings (see readings and each_way), so one
+    beside a date or inside one can't hide it. The name rules read it as it is, where a word that such a character
+    joined to another still has its capital, and hidden_names reads it the other ways afterwards. Returns the text and
+    those offsets, moved to fit it."""
     text, breaks = cell[0], (cell[2] if len(cell) > 2 else ())
     if cell[1] is not None:
         counts['dates'] = counts.get('dates', 0) + 1

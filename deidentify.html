@@ -903,9 +903,9 @@ ul.plain li{margin:0 0 10px}
   }
   /* A kept cell with any date, phone, email, link or long number inside it replaced, and capitalized words after a
      person label and a colon; see the script's scrub. Where characters that show nothing were taken out of the cell
-     (its third part, from hiddenBreaks), each rule but the name rules reads it every way (see eachWay). The name rules
-     read it as it is, and hiddenNames reads it the other ways afterwards. Returns the text and those offsets, moved to
-     fit it. */
+     (its third part, from hiddenBreaks), each rule but the name rules reads it in each of its readings (see readings
+     and eachWay). The name rules read it as it is, and hiddenNames reads it the other ways afterwards. Returns the text
+     and those offsets, moved to fit it. */
   function scrub(cell, counts, amounts, names, runs, short, streets) {
     var text = cell[0], breaks = cell.length > 2 ? cell[2] : [];
     if (cell[1] !== null) { counts.dates = (counts.dates || 0) + 1; return ['[date]', []]; }
