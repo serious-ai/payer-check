@@ -8,7 +8,7 @@ The tools read a practice's own billing and accounting files. Those files can na
 
 ## What matters most
 
-1. A practice's files stay on the computer they're opened on, and no page sends anything anywhere (owner, November 23, 2026).
+1. A practice's files stay on the computer they're opened on, and no tool or demo page sends anything anywhere (owner, November 23, 2026).
 2. A copy the de-identifier calls shareable is de-identified under Safe Harbor (owner, November 23, 2026).
 3. The hands-off scrub runs without AI on the computer it's installed on, and releases only a copy that passed its leak check (owner, November 24, 2026).
 
@@ -18,13 +18,13 @@ The tools read a practice's own billing and accounting files. Those files can na
 | --- | --- |
 | The pages send nothing anywhere | A Content Security Policy of `default-src 'none'; connect-src 'none'` on every tool and demo page, and a test for each that records every request a browser makes. The home page is `README.md` in GitHub's theme. It has no policy, loads one outside script and takes no files |
 | The page and the script give the same answer | Tests that require byte-identical files from the same input |
-| The de-identifier drops what it doesn't recognize | Unknown columns and free text are dropped by default, and the record names every dropped column. Three narrow kinds stay: a column whose filled cells are all yes, no, y, n, true, false, open or closed; a status column whose every cell is one to six words with no digit, either a fixed phrase (On Hold, Past Due, N/A, Zero Balance) or holding at least one word from a fixed stand-alone list, none of which is on the US Census surname lists (1990 and 2000) or given-name list (1990) (Open Balance, Not in Ins Aging; words that can be names, like In, Due, Balance or Zero, never make a cell alone), and a cell that is only yes, no, y, n, true or false drops the column; and a reason or remark code column, cut to its codes (CO-16, N290) with every other word removed and counted |
+| The de-identifier drops what it doesn't recognize | Unknown columns and free text are dropped by default, and the record names every dropped column. Three narrow kinds stay: a column whose filled cells are all yes, no, y, n, true, false, open or closed; a status column whose every cell is one to six words with no digit, either a fixed phrase (On Hold, Past Due, N/A, Zero Balance) or made only of words from two fixed lists with at least one from the stand-alone list (Open Balance, Not in Ins Aging). No stand-alone word is on the US Census surname lists (1990 and 2000) or given-name list (1990). The other list holds joining words, some of which can be names (In, Due, Balance, Zero), so its words never make a cell alone, and a cell that is only yes, no, y, n, true or false drops a status column; and a reason or remark code column, cut to its codes (CO-16, N290) with every other word removed and counted |
 | A file with no header row stops | The script and the page stop when the row taken as the headers reads like a patient's line: a date, five or more digits, a phone, email, Social Security number or street address shape, a Last, First name (a comma or semicolon beside a word no header uses), a value that turns up again in its column below, or no word that names a column. The leak check tests that row too, before anything else, with a list of its own, narrower in places. The message quotes no cell. See the limits below |
 | The visit-code key, the name key and the pull lists stay at the practice | Separate files, marked in the README tables. The hands-off scrub's tests check its outbox never gets a key |
 | The hands-off scrub releases nothing it isn't sure of | It waits for `ARMED`, then a second leak check written separately. A failure moves the file to quarantine |
 | The hands-off scrub's log and leak-check report never quote a cell | Counts and column headers only, and output names built from a fixed word list. A header row that reads like a line of data stops the run before any header is quoted |
 
-Known gaps are tracked privately, because this repo is public. Don't widen one. A change that closes one ships its fix and its test together, worded neutrally.
+Gaps we know of, beyond the limits below and the ones the README and the verify skill name for users and testers, are tracked privately because this repo is public. Ask the owner for that list before changing how a file is read, what a column keeps or what a message or log line says, so a change doesn't widen one. A change that closes one ships its fix and its test together, worded neutrally.
 
 ## What we plan for
 
@@ -40,9 +40,9 @@ Known gaps are tracked privately, because this repo is public. Don't widen one. 
 
 Effort here slows the work and protects nobody yet. Each line says what would change the answer.
 
-- Someone who already controls the practice's computer. They have the original files. That changes if a tool ever keeps a copy anywhere else.
+- Someone who already controls the computer a tool runs on: the practice's, or the encrypted laptop of a business associate that de-identifies for it. They have the original files, and the hands-off scrub's quarantine and keys stay on that same computer. That changes if a tool ever keeps a copy on any other computer or online.
 - The code being public. Being readable is how a practice's IT person checks the promise. That changes if a tool ever needs a secret to run.
-- A person keeping a column on purpose with `--keep`, and the record says what was kept. A column that would have been dropped then gets the name and number checks. One that would have been coded, cut to a year or capped at 90+ gets only what every kept column gets (emails, links, phone and Social Security numbers, IP addresses, dates in common written forms, standalone numbers of six or more digits, names after a label like Patient:, and two words of one row's names side by side, all replaced), so a shorter number, a name written any other way or an age over 89 stays. Keeping an identifier, date or age column by hand turns most of its protection off. That changes if a column is ever kept without a person choosing it.
+- A person keeping a column on purpose with `--keep`, and the record says what was kept. A column that would have been dropped then gets the name and number checks. One that would have been coded, cut to a year or capped at 90+ gets only what every kept column gets (emails, links, phone and Social Security numbers, IP addresses, dates in common written forms, standalone numbers of six or more digits, names after a label like Patient:, and two words of one row's names side by side, all replaced), so a shorter number, a name written any other way or an age over 89 stays. Keeping an identifier, date or age column by hand turns most of its protection off. That changes if an identifier, date or age column is ever kept whole without a person choosing it.
 - The website host seeing that a page was opened, as any host does. It never sees a file. That changes if a page ever loads anything after it opens, which the first promise rules out.
 - The made-up people and practices in the samples and tests. That changes if anyone proposes a real export as test data, which isn't allowed.
 
@@ -50,7 +50,7 @@ A law, a contract term or a signed agreement goes here only after someone has ch
 
 ## Limits we state openly
 
-No software can confirm Safe Harbor's second condition, that the practice has no actual knowledge the copy could identify someone (45 CFR 164.514(b)(2)(ii)). The README and the record both say so. The checks for names, dates and numbers typed into kept columns, and for files laid out in ways we haven't seen, can't promise to catch every one, so a person reads every kept text column and the record's counts before a copy is shared. The README says where to look, and the record says that other names can remain in a column kept by hand. A change that makes either warning harder to see is a security change.
+No software can confirm Safe Harbor's second condition, that the practice has no actual knowledge the copy could identify someone (45 CFR 164.514(b)(2)(ii)). The README and the record both say so. The checks for names, dates and numbers typed into kept columns, and for files laid out in ways we haven't seen, can't promise to catch every one, so a person should read every kept text column and the record's counts before a copy is shared, a hands-off copy included. The README says where to look. The record says that other names can remain in a column kept by hand that would otherwise drop, and marks every column kept by hand as set by hand. A change that makes either warning harder to see is a security change.
 
 ## When you're unsure
 
