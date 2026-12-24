@@ -974,9 +974,9 @@ def test_a_resaved_excel_file_links_with_the_export_it_came_from(box):
     assert all('99214.0' not in c and '99214' in c for c in copies)
 
 
-# A character that shows nothing beside a date or a number in a kept cell (7<zero-width space>03/14/1962), or inside
-# and beside one: with the de-identifier reading the cell one way only, the leak check reads the raw cell every way
-# and finds what is left in the copy. Made up.
+# A character that shows nothing beside a date or a number in a kept cell (7<zero-width space>03/14/1962), inside and
+# beside one, or running a number into an amount (5125550134<zero-width space>.50): with the de-identifier not
+# noticing the character, the leak check reads the raw cell both ways and finds what is left in the copy. Made up.
 BESIDE = [('Payer Name', 'SAMPLE PLAN A 7\u200b03/14/1962'), ('Payer Name', 'SAMPLE PLAN A DOB\u200bMAR 14 1962'),
           ('Payer Name', 'SAMPLE PLAN A ID 9\u200b123-45-6789'), ('Payer Name', 'SAMPLE PLAN A PH 7\u200b512-555-0134'),
           ('Payer Name', 'SAMPLE PLAN A 7\u200b03/1\u00ad4/1962'),
