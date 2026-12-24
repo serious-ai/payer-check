@@ -35,7 +35,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import deidentify as di  # noqa: E402
 
-WATCH_VERSION = '0.4.1'
+WATCH_VERSION = '0.4.2'
 SETTLE_SECONDS = 20                 # a file must sit unchanged this long (a download still in progress is skipped)
 PARTIAL = re.compile(r'\.(crdownload|download|part|partial|tmp)$|^~\$|^\.', re.I)
 OK_EXT = re.compile(r'\.(csv|xlsx|txt)$', re.I)
@@ -432,6 +432,8 @@ def leak_check(name, data, deid_csv, record=None, seed=None, visit_map=None):
         return bool(vals) and (sum(1 for v in vals if CODE_VALUE.match(v)) >= 0.9 * len(vals) or
                                all(re.fullmatch(r'(19|20)[0-9]{2}|90\+|[0-9]{1,2}', v) for v in vals))
     kept_same = {h for h in rh if h in oh and not transformed(oh.index(h))}
+    # A value shaped like an amount counts too (a visit number another program saved as 95005.0). A real amount that
+    # turns up again in the copy is in a kept column of a data line, which kept_vals leaves out.
     kept_vals = {r[i][0].strip().lower() for i, h in enumerate(rh) if h in kept_same for r in body}
     kept_tokens = {t for v in kept_vals for t in TOKEN.findall(v)}
     secret, secret_tokens = set(), set()
@@ -440,7 +442,7 @@ def leak_check(name, data, deid_csv, record=None, seed=None, visit_map=None):
             if h in kept_same and r not in footers:
                 continue
             v = r[i][0].strip().lower()
-            if len(v) >= 3 and v not in kept_vals and not MONEY.match(v) and not re.fullmatch(r'-?[0-9]{1,4}', v):
+            if len(v) >= 3 and v not in kept_vals and not re.fullmatch(r'-?[0-9]{1,4}', v):
                 secret.add(v)
                 secret_tokens |= {t for t in TOKEN.findall(v) if t not in kept_tokens and not re.fullmatch(r'(19|20)[0-9]{2}', t)}
     hits = 0
