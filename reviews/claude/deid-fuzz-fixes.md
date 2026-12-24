@@ -1,33 +1,33 @@
-Verdict: changes needed (round 4, owner decides)
-Reviewed: 6448603f091f704873c35af43533a6d4b0b11c9d
+Verdict: ready
+Reviewed: 33ae085db300f4d2ee512d7d2f985b884f6766c3
 
-Round 4, the last, covering only what changed since ee766ea392dc59cf3cf934a05077ddd9603f865f: the fix commit f2d9366 and the merge of main, 6448603. Made-up data only.
+Round 5, the last, run at the owner's choice. It covers only what changed since 6448603f091f704873c35af43533a6d4b0b11c9d: commits 9a7ee4e, 04b6225, a670826 and 33ae085. Made-up data only.
 
 ## Important
 
-- `deidentify.py:893`, `deidentify.html:912`, `deid_watch.py:477`: the test that lets a plain amount through unscrubbed still reads the cell one way, with characters that show nothing already taken out, and it runs before the rules that now read both ways. The new check 4b skips amounts by the same one-way test. In a made-up file, an identifier-length number in a payer cell stayed in the copy, run together with the digits beside it, and the leak check passed. Main replaced the number. An amount column does the same. This is the remaining part of round 3's first finding. It came in earlier on this branch, and rounds 1 to 3 didn't report it. It is narrow: the whole cell has to read as one amount once joined, and main already lets a number that long through when it is written as an amount. Let a cell that held such characters skip the rules only when every reading is an amount, do the same in check 4b by its own code, and add a test to each.
+None.
 
 ## Nit
 
-- `deid_watch.py:213`, `deid_watch.py:495`, `README.md:201`: the check's label says "read every way" and the README says "in any reading", but past four such characters in a cell the leak check tries only some of the combinations, and the scrub (`deidentify.py:768`, `deidentify.html:813`) only two. A few heavily sprinkled made-up cells kept a value and passed. Main's scrub left the same ones, so this is no step back, but the wording promises more than the code does. Say that it tries a set of readings, or stop a cell with more than it can read in full.
-- `deid_watch.py:491`: every value found is looked for in every row, so check 4b's time grows with the square of the rows when most rows hold a different value beside such a character: 5 seconds at 5,000 rows, 21 at 10,000, 83 at 20,000. It releases nothing early, but a large file of that kind would run for a long time. Files without such characters aren't affected.
-- `deidentify.py:897`: with the label rule first, a labeled name whose parts such a character joins is now treated as if a normal space were there. A lowercase last part can then stay where round 3's commit and main replaced it. Main leaves the same part when the space is an ordinary one, and the README says a lowercase name can get through, so this only matches that limit.
+- `deid_watch.py:480`: check 4b has no amount-column exception, and it looks for what it finds anywhere in the column. When one cell holds an amount of 100,000 or more, written without commas, with a character that shows nothing at its edge, and another row of that column holds the same digits without one, the correct copy is stopped. Main and round 4 passed it. It fails safe and needs a repeated large amount, so it can wait.
 
-## Round 3's findings
+## Round 4's findings
 
-- The other rules reading one way: fixed for the date, phone, Social Security number, email, link, address, long-number, person-label and short-number rules, and for self pay. The amount test above is what is left.
-- The label rule after [name]: fixed. The whole capitalized name after a label goes.
-- Nits: the cost of `name_reading` is capped, a cell or name past the cap stops the leak check, and the page comments are right. The README line now covers every rule, apart from the amount test. The month shapes are unchanged, as main leaves them too.
+- The amount test reading one way: fixed in the script, the page and check 4b. A cell that held such a character, edges included, always gets the rules. With round 4's scrub on the new sample, this branch's leak check alone stops the copy.
+- The "read every way" wording: fixed. The label, the README and the comments now match the code, and a cell with too many such characters has its own label.
+- Check 4b's time: fixed. 20,000 rows with such a character in every payer cell took 4.2 seconds for the whole leak check, and 2.6 without any (main: 8.1 for each).
+- The label rule beside a lowercase last part: unchanged, which matches main and the limit the README states.
 
 ## Checked
 
-- Tests: `tests/test_deidentify.py tests/test_deid_watch.py` 900 passed; `tests/test_page.py tests/test_cli.py tests/test_anesthesia.py` 35 passed; `tests/test_pnl_normalizer.py` 59 passed. Nothing skipped.
-- Against main: 44,000 made-up payer cells with such characters beside or inside a value. In 14 a value main replaced stayed and the leak check passed, all of them the amount case above.
-- Page and script: 400 made-up files, with accents and letters outside the basic range beside such characters and half with a column kept by hand, gave the same files every time, with no request.
-- Files without such characters: 300, half with a name column, gave the same files as round 3's commit.
-- Correct copies: of 200 made-up files with such characters beside values, half with a name column, 197 passed the leak check and check 4b stopped 3. Of 200 with them inside values too, it stopped 68, which fails safe.
-- Caps: a kept cell and a name cell with 3,000 such characters each scrubbed in under half a second and stopped the run.
-- Page at 1280 and 390 px with the sample workbook: no sideways scroll, no request, and the new payer cell shows `REF 7[date]`. The headerless sample, a damaged workbook and a wrong file stopped with the fixed messages.
-- Watched folder in temporary folders: the sample passed, the headerless copy left only a blocked report naming the header problem, and two copies moved in together both said the visit codes are shared.
-- The sample rebuilds to the committed files, and only encounter 29's three rows changed.
-- The merge: main's wording is kept in `docs/threat-model.md` with this branch's header row rule, header limit and leak check line, and all three match the code. The diff from main touches nothing in `scripts/`, `.github/`, `.claude/` or `CLAUDE.md`.
+- Tests: `tests/test_deidentify.py tests/test_deid_watch.py` 912 passed; `tests/test_page.py tests/test_cli.py tests/test_anesthesia.py` 35 passed; `tests/test_pnl_normalizer.py` 59 passed. Nothing skipped.
+- Against main: 16,000 made-up one-cell files, with such characters beside, inside and at the edges of values in payer, description and amount columns. In none did this branch keep a value or a digit main replaced. Round 4's scrub kept one in 1,072 of the same files.
+- Page and script: 150 made-up files with such characters in payer, description and amount cells, many at an edge only. The rows matched once the random visit codes were set aside, and the records were identical. The page made no request.
+- Files without such characters: 200, half with a name column, gave the same three files and the same leak-check results as round 4.
+- Correct copies: 600 made-up denial-style exports, half with a name column, with such characters in a tenth or all of the filled cells, amount cells and their edges included. All passed the leak check.
+- `holds_any` agreed with the old test on 200,000 random cases. The lines left out matched round 4's on made-up files with totals, stray lines and repeated lines (300 tried, and any the tool itself stopped weren't compared).
+- Caps: cells with 33 and with 3,000 such characters, in a payer and an amount column, stopped the run in half a second or less.
+- Page at 1280 and 390 px with the sample workbook: no sideways scroll. The headerless sample stopped with the fixed message.
+- Watched folder in temporary folders: the sample passed all 25 checks, the headerless copy left only a blocked report naming the header problem, and two copies moved in together both said the visit codes are shared.
+- The sample rebuilds to the committed files, and only encounter 13's rows changed.
+- `README.md`, the page's text and `docs/threat-model.md` match the code. The branch touches nothing in `scripts/`, `.github/`, `.claude/` or `CLAUDE.md`.
