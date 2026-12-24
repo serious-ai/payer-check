@@ -177,7 +177,7 @@ ul.plain li{margin:0 0 10px}
 <li><b>Account, encounter, claim and member numbers</b> become random codes. A code isn't made from anything about the patient, and the same number always gets the same code, so lines from one visit stay together.</li>
 <li><b>Every date</b> becomes its year. When a report has a service date and a payment date, the days between them are worked out first and added as a column.</li>
 <li><b>Names, addresses, phone numbers and birth dates</b> are dropped, and so is another person named beside a payer word, like Insurance Guarantor or Ins Insured. Ages over 89 show as 90+.</li>
-<li><b>Free text</b> is dropped: notes, comments, memos, messages, summaries, reasons, descriptions, remarks, responses, actions and info, whoever's column they sit in (Provider Comments, Insurance Notes, CPT Description and Payer Response too), a bare Plan column, which can be a care plan, and a payment plan. Insurance Plan, Plan Name and Primary Plan stay, and so does a column of reason or remark codes, like Reason Code or Rsn Cds/Remarks, with every word in it that isn't shaped like a code (CO-16, N290, MA130) removed, so a note or a name typed beside a code goes, and in a cell that had other words, bare numbers go too (a date written 3 14 62, an age). Initials that happen to match a group code (CO, PR, OA, PI, CR) stay. A column whose cells read as typed sentences in lowercase drops too, however short the report. A column it doesn't otherwise recognize stays when every filled cell is yes, no, y, n, true, false, open or closed, like Still open?, since a flag says nothing about who the patient is, or a few status words from a fixed list, like Open Balance or Not in Ins Aging. Any other word, number or date in a cell drops the column.</li>
+<li><b>Free text</b> is dropped: notes, comments, memos, messages, summaries, reasons, descriptions, remarks, responses, actions and info, whoever's column they sit in (Provider Comments, Insurance Notes, CPT Description and Payer Response too), a bare Plan column, which can be a care plan, and a payment plan. Insurance Plan, Plan Name and Primary Plan stay, and so does a column of reason or remark codes, like Reason Code or Rsn Cds/Remarks, with every word in it that isn't shaped like a code (CO-16, N290, MA130) removed, so a note or a name typed beside a code goes, and in a cell that had other words, bare numbers go too (a date written 3 14 62, an age). Initials that happen to match a group code (CO, PR, OA, PI, CR) stay. A column whose cells read as typed sentences in lowercase drops too, however short the report. A column it doesn't otherwise recognize stays when every filled cell is yes, no, y, n, true, false, open or closed, like Still open?, since a flag says nothing about who the patient is. A status column stays too when every filled cell is a few words from a fixed list, with at least one word no name uses, like Open Balance, Not in Ins Aging or Partially Paid, or is On Hold, Past Due or N/A. Any other word, a number or a date in a single cell drops the column.</li>
 <li><b>Amounts, codes, payer and provider names</b> stay. Any date, phone number, email or long number typed inside them is replaced, and in a payer column a street address with a house number and a street word (1234 Elm Street) or a PO box becomes [address]. Up to six capitalized words after a person label, like Patient: or Signature: Jane M. Doe, become [name], and so do two words of a name from the file's name columns, from any row. A joining word like de or van counts only at the end of its part of a name, but when a name has too few other words (Van Zorvia) all its words count, so a joining word beside it goes too (Zorvia Van Lines becomes [name] [name] Lines). A name column that holds an organization hides its words in payer cells too, so check the payer column. City, state and ZIP after an address, other address shapes, and an address in any kept column other than a payer column stay. On the hands-off scrub, one with a street word spelled out in full (Street, Avenue) in such a column stops the run. A payer cell that says self pay and holds more words, like a guarantor's name, becomes Self pay, while Self Funded, Self-Insured and Self Administered plans stay. Any other name typed into a kept column isn't caught, so check a payer, provider or other kept column that might hold a patient's name before sending.</li>
 <li><b>Columns it doesn't recognize</b> are dropped too, and the record names every dropped column. If you keep one of them by hand, numbers of 4 or 5 digits in it (a ZIP code, a short account number) become [number] unless they're written as an amount, and it's checked for names. When the file has a column of names (the patient's, or a guarantor's or relative's), each word of every name in it, from any row, becomes [name], in any alphabet. A capitalized full name (Jane Doe, J. Doe, Dr. Doe) becomes [name] too, and so does any other word with a capital in it, except the first word of a sentence when only its first letter is a capital. A column named for a payer or a code and its description, like Payer Desc, keeps its capitalized words. The record says which checks ran and counts what was replaced. A name in lowercase, a single name that opens a sentence, or a name in a script without capitals can still get through, so read the column before sending it.</li>
 </ul>
@@ -198,7 +198,7 @@ ul.plain li{margin:0 0 10px}
    requires byte-identical output, and fails the build on any network request from this page. */
 (function () {
   'use strict';
-  var VERSION = '0.5.0';
+  var VERSION = '0.5.1';
 
   /* ---------- header words ---------- */
   function W(s) { var o = Object.create(null); s.split(' ').forEach(function (w) { o[w] = 1; }); return o; }
@@ -240,13 +240,21 @@ ul.plain li{margin:0 0 10px}
   var CODES_ONLY = 'reason or remark codes, other words removed';
   var FLAG_VALUES = W('yes no y n true false open closed');   /* a column of these alone holds nothing about the patient */
   var FLAG = 'a yes or no flag';
-  /* A status column (Still open?: Open Balance, Not in Ins Aging) holds these words alone, up to six, and no digit, so no name */
-  var STATUS_WORDS = W('yes no y n true false open closed not in ins insurance aging aged balance bal paid unpaid pending denied appealed settled active inactive void voided hold on partial full outstanding resolved unresolved due current past submitted rejected accepted billed unbilled none');
+  /* A status column (Still open?: Open Balance, Not in Ins Aging). Each cell holds a word no name uses (STATUS_WORDS); the
+     joining words (STATUS_JOINS) can be names (In, On, Due, Past), so they never stand alone. Up to six words, no digit. */
+  var STATUS_WORDS = W('open closed balance aging aged paid unpaid pending denied appeal appealed settled active inactive void voided outstanding resolved unresolved submitted resubmitted rejected accepted billed unbilled adjusted processed process review reviewed zero writeoff write completed complete insurance partially');
+  var STATUS_JOINS = W('not in ins on hold due past current full partial none no yes off');
+  var STATUS_PHRASES = Object.create(null);
+  ['on hold', 'past due', 'n/a'].forEach(function (p) { STATUS_PHRASES[p] = 1; });
   var STATUS = 'status words only, such as Open Balance';
-  var STATUS_CELL = /^[A-Za-z]+(?:[ \/&-]+[A-Za-z]+){0,5}$/;
+  var STATUS_CELL = /^[A-Za-z]+(?:[ \/&-]+[A-Za-z]+){0,5}\.?$/;
   function statusCell(v) {
     v = v.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, '');
-    return STATUS_CELL.test(v) && v.toLowerCase().split(/[ \/&-]+/).every(function (w) { return STATUS_WORDS[w]; });
+    var low = v.toLowerCase();
+    if (FLAG_VALUES[low] || STATUS_PHRASES[low.replace(/ +/g, ' ')]) return true;
+    if (!STATUS_CELL.test(v)) return false;
+    var ws = low.replace(/\.+$/, '').split(/[ \/&-]+/);
+    return ws.every(function (w) { return STATUS_WORDS[w] || STATUS_JOINS[w]; }) && ws.some(function (w) { return STATUS_WORDS[w]; });
   }
   /* a claim adjustment or remark code: CO-16, PR 1, OA23, N290, MA130, M15, B7, a bare group code (CO) or number (97) */
   /* CO-16, PR 1, N290, MA130, B13: a group code, a known prefix (A B D M N P W Y MA) and 1 to 3 digits. Not 94F or F94. */

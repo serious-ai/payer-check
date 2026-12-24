@@ -29,7 +29,8 @@ header, then checked by its contents:
     Code, Remark Codes, Rsn Cds/Remarks) holds codes, not text: it stays, and every word in a cell that isn't shaped
     like a code (CO-16, N290, MA130) is removed, and bare numbers go too in a cell that had other words. A column it
     doesn't otherwise recognize stays when every filled cell
-    is yes, no, y, n, true, false, open or closed (Still open?). Any other column the header rules keep drops as free text too
+    is yes, no, y, n, true, false, open or closed (Still open?), or a few status words with no digit, each cell holding
+    a word no name uses (Open Balance, Not in Ins Aging, Partially Paid), or On Hold, Past Due or N/A. Any other column the header rules keep drops as free text too
     when at least half its cells read as typed in lowercase (and, in a payer or provider column, most cells differ),
     or from 20 rows when most of its cells differ and average over 25 characters.
   - Amounts, codes, payer and provider names are kept. Any dates, phone numbers, emails or long numbers typed inside
@@ -59,7 +60,7 @@ import argparse, csv, datetime, io, math, re, secrets, sys, unicodedata, zipfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-VERSION = '0.5.0'
+VERSION = '0.5.1'
 
 # ---------- header words ----------
 W = lambda s: set(s.split())
@@ -99,15 +100,24 @@ CODE_HEAD = W('code codes cd cds carc rarc')                  # beside a reason 
 CODES_ONLY = 'reason or remark codes, other words removed'
 FLAG_VALUES = W('yes no y n true false open closed')        # a column of these alone holds nothing about the patient
 FLAG = 'a yes or no flag'
-# A status column (Still open?: Open Balance, Not in Ins Aging) holds these words alone, up to six, and no digit, so no name
-STATUS_WORDS = W('yes no y n true false open closed not in ins insurance aging aged balance bal paid unpaid pending denied appealed settled active inactive void voided hold on partial full outstanding resolved unresolved due current past submitted rejected accepted billed unbilled none')
+# A status column (Still open?: Open Balance, Not in Ins Aging). Each cell holds a word no name uses (STATUS_WORDS); the
+# joining words (STATUS_JOINS) can be names (In, On, Due, Past), so they never stand alone. Up to six words, no digit.
+STATUS_WORDS = W('open closed balance aging aged paid unpaid pending denied appeal appealed settled active inactive void voided outstanding resolved unresolved submitted resubmitted rejected accepted billed unbilled adjusted processed process review reviewed zero writeoff write completed complete insurance partially')
+STATUS_JOINS = W('not in ins on hold due past current full partial none no yes off')
+STATUS_PHRASES = {'on hold', 'past due', 'n/a'}
 STATUS = 'status words only, such as Open Balance'
-STATUS_CELL = re.compile(r'[A-Za-z]+(?:[ /&-]+[A-Za-z]+){0,5}')
+STATUS_CELL = re.compile(r'[A-Za-z]+(?:[ /&-]+[A-Za-z]+){0,5}\.?')
 
 
 def status_cell(v):
     v = v.strip(' \t\r\n')
-    return bool(STATUS_CELL.fullmatch(v)) and all(w in STATUS_WORDS for w in re.split(r'[ /&-]+', v.lower()))
+    low = v.lower()
+    if low in FLAG_VALUES or re.sub(' +', ' ', low) in STATUS_PHRASES:
+        return True
+    if not STATUS_CELL.fullmatch(v):
+        return False
+    ws = re.split(r'[ /&-]+', low.rstrip('.'))
+    return all(w in STATUS_WORDS or w in STATUS_JOINS for w in ws) and any(w in STATUS_WORDS for w in ws)
 
 
 # a claim adjustment or remark code: CO-16, PR 1, OA23, N290, MA130, M15, B7, a bare group code (CO) or number (97)
