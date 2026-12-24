@@ -29,7 +29,9 @@ header, then checked by its contents:
     Code, Remark Codes, Rsn Cds/Remarks) holds codes, not text: it stays, and every word in a cell that isn't shaped
     like a code (CO-16, N290, MA130) is removed, and bare numbers go too in a cell that had other words. A column it
     doesn't otherwise recognize stays when every filled cell
-    is yes, no, y, n, true, false, open or closed (Still open?). Any other column the header rules keep drops as free text too
+    is yes, no, y, n, true, false, open or closed (Still open?), or when every filled cell is a few status words with no
+    digit from a fixed list, with at least one word that isn't on the US Census name lists (Open Balance, Not in Ins
+    Aging, Partially Paid), or a fixed phrase (On Hold, Past Due, N/A, Zero Balance). A yes or no beside them drops it. Any other column the header rules keep drops as free text too
     when at least half its cells read as typed in lowercase (and, in a payer or provider column, most cells differ),
     or from 20 rows when most of its cells differ and average over 25 characters.
   - Amounts, codes, payer and provider names are kept. Any dates, phone numbers, emails or long numbers typed inside
@@ -59,7 +61,7 @@ import argparse, csv, datetime, io, math, re, secrets, sys, unicodedata, zipfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-VERSION = '0.5.0'
+VERSION = '0.5.1'
 
 # ---------- header words ----------
 W = lambda s: set(s.split())
@@ -99,6 +101,29 @@ CODE_HEAD = W('code codes cd cds carc rarc')                  # beside a reason 
 CODES_ONLY = 'reason or remark codes, other words removed'
 FLAG_VALUES = W('yes no y n true false open closed')        # a column of these alone holds nothing about the patient
 FLAG = 'a yes or no flag'
+# A status column (Still open?: Open Balance, Not in Ins Aging): up to six words, no digit. Each cell is a whole phrase
+# (STATUS_PHRASES) or holds a STATUS_WORDS word, none of them in the US Census surname lists (1990, 2000) or given-name
+# lists (1990). STATUS_JOINS words can be names (In, Due, Balance, Zero), so they never make a cell alone, and yes, no,
+# y, n, true and false alone are flags, not status words: a column mixing them with status words drops.
+STATUS_WORDS = W('open closed aging aged paid unpaid pending denied appeal appealed settled active inactive voided outstanding resolved unresolved submitted resubmitted rebilled rejected accepted billed unbilled adjusted processed review reviewed writeoff written completed complete insurance partially collections')
+STATUS_JOINS = W('not in ins on hold due past current full partial none no yes off balance void process zero write under')
+STATUS_PHRASES = {'on hold', 'past due', 'n/a', 'zero balance', 'no balance', 'balance due', 'past due balance', 'in process', 'write off', 'write-off', 'patient balance'}
+STATUS = 'status words only, such as Open Balance'
+STATUS_CELL = re.compile(r'[A-Za-z]+(?:[ /&-]+[A-Za-z]+){0,5}\.?')
+
+
+def status_cell(v):
+    v = v.strip(' \t\r\n')
+    if not STATUS_CELL.fullmatch(v):
+        return False
+    low = v.lower()
+    low = re.sub(' *([/-]) *', r'\1', re.sub(' +', ' ', low[:-1] if low.endswith('.') else low))
+    if low in STATUS_PHRASES:
+        return True
+    ws = re.split(r'[ /&-]+', low)
+    return all(w in STATUS_WORDS or w in STATUS_JOINS for w in ws) and any(w in STATUS_WORDS for w in ws)
+
+
 # a claim adjustment or remark code: CO-16, PR 1, OA23, N290, MA130, M15, B7, a bare group code (CO) or number (97)
 # CO-16, PR 1, N290, MA130, B13: a group code, a known prefix (A B D M N P W Y MA) and 1 to 3 digits. Not 94F or F94.
 CODE_TOKEN = re.compile(r'^(?:(?:CO|PR|OA|PI|CR)(?:[-: ]?(?:MA|[ABDMNPWY])?[0-9]{1,3})?|(?:MA|[ABDMNPWY])?[0-9]{1,3})$')
@@ -765,10 +790,12 @@ def run(filename, data, overrides=None, seed=None, visit_map=None):
                 action, reason = 'year', 'holds dates'
             elif reason in ('not recognized', 'a date part finer than the year'):
                 reason = 'holds dates of an unknown kind, which could be birth dates (set to Year only if not)'
-        if (action, reason) == ('drop', 'not recognized') and filled and all(
-                c[1] is None and c[0].strip(' \t\r\n').lower() in FLAG_VALUES for c in filled):
-            action, reason = 'keep', FLAG
-        if action == 'keep' and reason != CODES_ONLY:
+        if (action, reason) == ('drop', 'not recognized') and filled and all(c[1] is None for c in filled):
+            if all(c[0].strip(' \t\r\n').lower() in FLAG_VALUES for c in filled):
+                action, reason = 'keep', FLAG
+            elif all(status_cell(c[0]) for c in filled):
+                action, reason = 'keep', STATUS
+        if action == 'keep' and reason not in (CODES_ONLY, FLAG, STATUS):         # a flag or status word is not typed text
             texts = [c[0] for c in filled if not NUMBER.match(c[0].strip())]
             varied = 2 * len(set(texts)) > len(texts)
             names = reason in ('payer or plan details', 'provider details, not the patient')   # their values repeat

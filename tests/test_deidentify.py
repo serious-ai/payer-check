@@ -730,8 +730,88 @@ def test_a_column_with_anything_but_yes_or_no_still_drops():
     assert 'Still open?' not in out[0]
 
 
+def status_file(cells=None):
+    """Made-up rows with a status column like a billing company's denial report (Open Balance, Not in Ins Aging) and a
+    second status column with mixed case, slashes and a dash. Sample data."""
+    cells = cells or ['Open Balance', 'Not in Ins Aging', 'open balance', '', 'NOT IN INS AGING', 'Open Balance']
+    lines = ['Enc#,DOS,Payer Name,CPT,Billed Amt,Still open?,Worked?']
+    for n, c in enumerate(cells):
+        lines.append('%d,03/%02d/2026,SAMPLE PLAN A,99214,165.00,"%s",%s' % (8800 + n, n + 1, c, ['Paid/Closed', 'Pending', 'Denied - appealed'][n % 3]))
+    return 'status report.csv', ('\n'.join(lines) + '\n').encode()
+
+
+def test_a_status_word_column_stays_and_says_so():
+    name, data = status_file()
+    f = di.run(name, data, None, 5)
+    out, rec = table(pick(f, '-deidentified.csv')), pick(f, '-deid-record.txt')
+    col = lambda h: sorted(r[out[0].index(h)] for r in out[1:])
+    assert col('Still open?') == sorted(['Open Balance', 'Not in Ins Aging', 'open balance', '', 'NOT IN INS AGING', 'Open Balance'])
+    assert col('Worked?') == sorted(['Paid/Closed', 'Pending', 'Denied - appealed'] * 2)
+    assert '- Still open?: kept (status words only, such as Open Balance).' in rec
+    assert '- Worked?: kept (status words only, such as Open Balance).' in rec
+
+
+@pytest.mark.parametrize('cell', ['Open Balance Quorvel', 'Quorvel Priya', 'Paid 3/14', 'Open Balance 805',
+                                  'Not in Ins Aging per Zorvia', 'open open open open open open open', 'Open, Balance',
+                                  'Pat', 'Open Balance (JJ)', 'Pending\u00a0Review', 'Bal', 'N Bal', 'In Bal', 'N Y',
+                                  'Hold', 'Due Past', 'In', 'On', 'Past Due Quorvel', 'Balance', 'Void', 'Zero', 'Write',
+                                  'Process', 'Patient', 'In Balance', 'No Zero', 'Zero Write', 'No', 'Yes', 'True', 'N',
+                                  'Balance Quorvel', 'Zero Balance Quorvel', 'N/A Priya', 'On Hold..'])
+def test_a_status_column_with_any_other_word_drops(cell):
+    name, data = status_file(['Open Balance', 'Not in Ins Aging', cell, 'Open Balance'])
+    f = di.run(name, data, None, 5)
+    out, rec = table(pick(f, '-deidentified.csv')), pick(f, '-deid-record.txt')
+    assert 'Still open?' not in out[0]
+    assert '- Still open?: dropped (not recognized).' in rec
+    assert not re.search(r'Quorvel|Priya|Zorvia|805|3/14|JJ', pick(f, '-deidentified.csv'))
+
+
+@pytest.mark.parametrize('cell', ['N/A', 'n/a', 'Write-off', 'In Process', 'Zero Balance', 'Partially Paid', 'Paid.',
+                                  'On Hold', 'on  hold', 'Past Due', 'Completed', 'Appeal', 'In Review', 'Not Paid',
+                                  'On Hold.', 'Past Due.', 'N/A.', 'N / A', 'Write Off', 'write - off', 'Written Off',
+                                  'Under Review', 'Rebilled', 'Patient Balance', 'In Collections', 'Balance Due',
+                                  'No Balance', 'Past Due Balance', 'Voided', 'Processed'])
+def test_realistic_status_cells_keep_the_column(cell):
+    name, data = status_file(['Open Balance', 'Not in Ins Aging', cell, 'Open Balance'])
+    out = table(pick(di.run(name, data, None, 5), '-deidentified.csv'))
+    assert 'Still open?' in out[0]
+    assert cell in [r[out[0].index('Still open?')] for r in out[1:]]
+
+
+@pytest.mark.parametrize('surname', ['Bal', 'Balance', 'Void', 'Zero', 'Write', 'Process', 'Patient', 'Due', 'True'])
+def test_a_surname_alone_in_an_unknown_column_is_not_a_status(surname):
+    """A surname that is also a status or joining word, beside a name column: the unknown column still drops."""
+    lines = ['Enc#,Patient Name,DOS,CPT,Pay Amt,Client']
+    for n, v in enumerate([surname, surname, 'In ' + surname, 'No ' + surname]):
+        lines.append('%d,"%s, Zorvia",03/%02d/2026,99214,10.00,%s' % (9100 + n, surname, n + 1, v))
+    f = di.run('statement.csv', ('\n'.join(lines) + '\n').encode(), None, 5)
+    out, rec = table(pick(f, '-deidentified.csv')), pick(f, '-deid-record.txt')
+    assert 'Client' not in out[0] and '- Client: dropped (not recognized).' in rec
+    assert not re.search(r'(?i)\b%s\b|Zorvia' % surname, pick(f, '-deidentified.csv'))
+
+
+@pytest.mark.parametrize('cells', [['No', 'Open Balance', 'No'], ['True', 'Open Balance'], ['Y', 'N', 'Paid'],
+                                   ['Yes', 'Not in Ins Aging'], ['FALSE', 'Paid']])
+def test_a_yes_or_no_beside_status_words_drops_the_column(cells):
+    name, data = status_file(cells)
+    f = di.run(name, data, None, 5)
+    assert 'Still open?' not in table(pick(f, '-deidentified.csv'))[0]
+    assert '- Still open?: dropped (not recognized).' in pick(f, '-deid-record.txt')
+
+
+def test_a_plain_yes_or_no_column_is_still_a_flag():
+    name, data = status_file(['Yes', 'No', 'Open', 'closed', 'Y'])
+    f = di.run(name, data, None, 5)
+    assert 'Still open?' in table(pick(f, '-deidentified.csv'))[0]
+    assert '- Still open?: kept (a yes or no flag).' in pick(f, '-deid-record.txt')
+
 NEW_CASES = {'denial': (denial_file, {}), 'denial-keep': (denial_file, {'Tran Cd': 'keep'}),
-             'denial-hand': (denial_file, {'Rsn Cds/Remarks': 'keep'}),'selfpay': (selfpay_file, {}), 'typed3': (lambda: typed_file(3), {}), 'typed30': (lambda: typed_file(30), {}),
+             'denial-hand': (denial_file, {'Rsn Cds/Remarks': 'keep'}), 'status': (status_file, {}),
+             'status-name': (lambda: status_file(['Open Balance', 'Quorvel Priya']), {}),
+             'status-phrases': (lambda: status_file(['N/A', 'On Hold', 'Write-off', 'Paid.', 'In Bal']), {}),
+             'status-real': (lambda: status_file(['N/A', 'On  Hold', 'Write-off', 'Paid.', 'Past Due', 'Zero Balance']), {}),
+             'status-mixed': (lambda: status_file(['N / A', 'Write - Off.', 'No', 'Balance Due', 'Zero']), {}),
+             'status-phrase-only': (lambda: status_file(['n / a.', 'Write - Off.', 'Balance Due', 'past due balance']), {}),'selfpay': (selfpay_file, {}), 'typed3': (lambda: typed_file(3), {}), 'typed30': (lambda: typed_file(30), {}),
              'letters': (letters_file, {'Notes': 'keep'}), 'footer': (footer_file, {}),
              'short': (lambda: short_file()[:2], {'Remark': 'keep', 'Payer Name': 'keep'}),
              'second': (second_file, {'Notes': 'keep', 'Emergency': 'keep'}),
