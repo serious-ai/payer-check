@@ -66,5 +66,5 @@ Each tool's page and script share one logic (the demos have no script). Change t
 
 - Every test file ran with nothing skipped, and its summary line is pasted.
 - The changed page was used by hand with its sample.
-- `docs/SECURITY.md` still tells the truth.
+- `docs/threat-model.md` still tells the truth.
 - Anything you couldn't check is named, with why.
