@@ -373,7 +373,7 @@ X12 = ('X12 835',)                  # stands in for the sheet name: the input wa
 X12_INPUT = ('Input: an X12 835 remittance file (an ERA), read as one line per service line, or one for a claim with '
              'none. Its name is left out of these files, since a file name can hold a patient\'s name. Reference numbers '
              '(REF), addresses, contact lines, bank details and provider-level adjustments (PLB) aren\'t read.')
-X12_START = re.compile(r'ISA([^A-Za-z0-9 \t\r\n])[0-9]{2}\1')     # ISA*00*: the separator, then two digits
+X12_START = re.compile(r'ISA(?=[\x00-\x7f])([^A-Za-z0-9 \t\r\n])[0-9]{2}\1')     # ISA*00*: the separator, then two digits
 X12_HEAD = ['Claim #', 'Payer Name', 'Patient Name', 'Member ID', 'Insured Name', 'Insured ID', 'Corrected Name',
             'Payer Claim #', 'Rendering Provider', 'Claim Status', 'Place Of Serv', 'DOS', 'Received Date', 'Check Date',
             'Check #', 'CPT', 'Submitted Code', 'Modifiers', 'Units', 'Billed Amt', 'Pay Amt', 'Alwd Amt', 'Pat Amt']
@@ -406,23 +406,40 @@ def x12_date(s):
 
 def read_835(text):
     """The rows of an 835: a header row, then one row per service line. Separators come from the ISA segment: the
-    element separator after ISA, and the component separator and segment terminator after its sixteenth element."""
+    element separator after ISA, and the component separator and segment terminator after its sixteenth element. A
+    file wrapped at a fixed width has line breaks inside its segments, so when the terminator isn't a line break, line
+    breaks are taken out first. A file that holds another transaction (an 837 claim, say), or a second 835 written with
+    other separators, stops."""
     t = text.lstrip(' \t\r\n')
     el, at = t[3], 3
     for _ in range(15):                 # the sixteenth separator, wherever the ISA's padding puts it
         at = t.find(el, at + 1)
         if at < 0:
             raise Stopped(X12_UNREADABLE)
-    if len(t) < at + 3:
+    k = at + 1
+    while t[k:k + 1] in ('\r', '\n'):   # a line break before the component separator is a wrap
+        k += 1
+    cm, j = t[k:k + 1], k + 1
+    while t[j:j + 1] in ('\r', '\n'):
+        j += 1
+    # A line break after the component separator ends the ISA when a segment (or nothing) follows it. Otherwise the
+    # file is wrapped there, and the terminator is the character after the break.
+    term = t[k + 1:k + 2] if j > k + 1 and not re.match(r'[^A-Za-z]', t[j:j + 1]) else t[j:j + 1]
+    if not cm or not term or el in (cm, term) or cm == term or re.search(r'[A-Za-z0-9 \r\n]|[^\x00-\x7f]', el + cm) \
+            or re.search(r'[A-Za-z0-9 ]|[^\x00-\x7f]', term):
         raise Stopped(X12_UNREADABLE)
-    cm, term = t[at + 1], t[at + 2]
-    if el in (cm, term) or cm == term or re.search(r'[A-Za-z0-9 ]|[^\x00-\x7f]', el + cm + term):
-        raise Stopped(X12_UNREADABLE)
+    if term not in ('\r', '\n'):
+        t = t.replace('\r', '').replace('\n', '')
     segs = []
     for raw in t.split(term):
         raw = raw.strip('\r\n\t ')
-        if raw:
-            segs.append([e.split(cm) for e in raw.split(el)])
+        if not raw:
+            continue
+        seg = [e.split(cm) for e in raw.split(el)]
+        if raw[:3] == 'ISA' and not re.match(r'[A-Za-z0-9]', raw[3:4]) and \
+                (raw[3:4] != el or len(seg) != 17 or seg[16] != ['', '']):
+            raise Stopped(X12_MIXED)    # another interchange, written with other separators
+        segs.append(seg)
 
     def v(seg, i, j=1):
         return seg[i][j - 1].strip(' ') if i < len(seg) and j - 1 < len(seg[i]) else ''
@@ -467,6 +484,8 @@ def read_835(text):
         if sid in ('ST', 'SE', 'GE', 'IEA', 'ISA', 'GS'):
             end_claim()
             if sid == 'ST':
+                if v(seg, 1) != '835':
+                    raise Stopped(X12_NOT_835)
                 payer = check = pay_date = made = ''
         elif sid == 'BPR':
             pay_date = v(seg, 16)
@@ -522,7 +541,7 @@ def read_835(text):
                                                                                 'Claim Adj Amt': ''})
             mods = [m for m in (v(seg, 1, j) for j in range(3, 7)) if m]
             line = dict(base, **{'CPT': v(seg, 1, 2), 'Submitted Code': v(seg, 6, 2), 'Modifiers': ' '.join(mods),
-                                 'Units': v(seg, 5), 'Billed Amt': v(seg, 2), 'Pay Amt': v(seg, 3), 'DOS': claim['dos'],
+                                 'Units': v(seg, 5) or '1', 'Billed Amt': v(seg, 2), 'Pay Amt': v(seg, 3), 'DOS': claim['dos'],
                                  'Alwd Amt': '', 'Pat Amt': '', 'Remark Cds': '', 'adj': []})
             line['pr'] = None
         elif line is None:
@@ -704,7 +723,12 @@ EXTRA_CELLS = ("row %d of the file has more cells than the header row, so its va
                "and run it again")
 X12_UNREADABLE = ("the file starts like an 835 remittance file (an ERA), but its first segment (ISA) couldn't be read. "
                   "It may be damaged or cut off: download it again from the clearinghouse or payer portal, and run it again")
-STOPS = (NO_HEADER, NO_HEADER_FOUND, NO_ROWS, UNREADABLE, X12_UNREADABLE)
+X12_NOT_835 = ("the file is an X12 file, but not an 835 remittance file (an ERA): it holds another kind of transaction, such "
+               "as a claim (837) or a claim status (277). Download the 835 from the clearinghouse or payer portal, and run "
+               "it again")
+X12_MIXED = ("the file holds more than one 835 joined together, and a later one is written with other separators, so it "
+             "can't be read the same way. Save each 835 as its own file, and run them one at a time")
+STOPS = (NO_HEADER, NO_HEADER_FOUND, NO_ROWS, UNREADABLE, X12_UNREADABLE, X12_NOT_835, X12_MIXED)
 
 
 def stop_text(e):

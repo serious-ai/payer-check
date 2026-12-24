@@ -1092,7 +1092,7 @@ def test_a_clean_835_passes_every_check():
     data = SAMPLE_835.read_bytes()
     ok, lines = dw.leak_check(SAMPLE_835.name, data, remit_copy(data))
     assert ok, failed(lines)
-    assert sum(1 for l in lines if l.startswith('PASS  remittance file:')) == 4
+    assert sum(1 for l in lines if l.startswith('PASS  remittance file:')) == 5
     ok, lines = dw.leak_check(SAMPLE.name, SAMPLE.read_bytes(), copy_of(SAMPLE)[1])
     assert 'PASS  remittance file: not an 835, so no segment checks' in lines
 
@@ -1136,7 +1136,7 @@ def misread(monkeypatch, change):
 
 def test_an_835_reader_that_puts_the_patient_in_a_kept_column_is_caught(monkeypatch):
     data = SAMPLE_835.read_bytes()
-    misread(monkeypatch, lambda r, k: dict(r, **{'Rendering Provider': r['Patient Name']}))
+    misread(monkeypatch, lambda r, k: dict(r, **{'Rendering Provider': r['Patient Name'], 'Patient Name': ''}))
     ok, lines = dw.leak_check(SAMPLE_835.name, data, remit_copy(data))
     assert not ok and any('remittance file: no name word' in l for l in failed(lines)), failed(lines)
     assert not any(l.split('  ')[1].startswith('names:') for l in failed(lines))    # checks 1 to 12 miss it
@@ -1186,3 +1186,166 @@ def test_a_damaged_835_is_blocked_with_its_own_message(box):
     assert res[0] is False
     text = next(box['outbox'].iterdir()).read_text()
     assert 'QUELLWRIGHT' not in text and 'starts like an 835 remittance file' in text
+
+
+def remit835(segments, el='*', cm=':', term='~\n'):
+    """A small made-up 835 from segments written with * and :, in whatever separators are asked for."""
+    out = ['ISA*00*          *00*          *ZZ*SAMPLESENDER   *ZZ*SAMPLEGRP      *260101*1200*^*00501*000000001*0*T*:',
+           'GS*HP*SAMPLESENDER*SAMPLEGRP*20260210*1200*1*X*005010X221A1', 'ST*835*0001',
+           'BPR*I*100*C*ACH************20260210', 'TRN*1*SAMPLETRN771*1', 'N1*PR*SAMPLE PLAN Q'] + \
+        segments + ['SE*9*0001', 'GE*1*1', 'IEA*1*000000001']
+    return term.join(x.replace('*', el).replace(':', cm) for x in out).encode() + term.encode()
+
+
+def claim(n, patient='NM1*QC*1*VANTREE*OSWIN*T***MI*SMPMB1209%02d', provider='NM1*82*1*PROVA*OSWIN*A****XX*1999999992',
+          codes=('99214', '81002'), extra=()):
+    return ['CLP*SMPENC408%02d*1*300*180*20*12*9911000344%02d*11*1' % (n, n), patient % n if '%' in patient else patient,
+            provider, 'DTM*232*20260110'] + list(extra) + \
+        [x for c in codes for x in ('SVC*HC:%s*150*90**1' % c, 'DTM*472*20260110', 'CAS*CO*45*60')]
+
+
+def wrapped(data, width, nl='\r\n'):
+    t = data.decode().replace('\n', '')
+    return nl.join(t[k:k + width] for k in range(0, len(t), width)).encode() + nl.encode()
+
+
+def remit_lines(lines):
+    return [l for l in lines if 'remittance file:' in l]
+
+
+@pytest.mark.parametrize('width', [80, 105, 132])
+def test_a_wrapped_835_is_read_with_every_line(width):
+    flat = SAMPLE_835.read_bytes().replace(b'~\n', b'~')
+    data = wrapped(flat, width)
+    assert dw.remit_secrets(data) == dw.remit_secrets(SAMPLE_835.read_bytes())
+    ok, lines = dw.leak_check('remit.edi', data, remit_copy(data, 'remit.edi'))
+    assert ok, failed(lines)
+    assert any('per claim with none, and at least one (raw 32, copy 32)' in l for l in lines)
+
+
+def test_an_837_saved_as_edi_is_blocked_and_kept(box):
+    box['gate'].write_text('armed\n')
+    data = remit835(claim(1)).replace(b'ST*835*0001', b'ST*837*0001*005010X222A1')
+    f = drop(box, name='claims.edi', data=data)
+    (res,) = dw.run_once(box, seed=3)
+    assert res[0] is False and not f.exists()
+    held = [p for q in box['quarantine'].iterdir() for p in q.iterdir() if p.name == 'claims.edi']
+    assert len(held) == 1 and held[0].read_bytes() == data
+    text = next(p for p in box['outbox'].iterdir() if p.name.endswith('-BLOCKED.txt')).read_text()
+    assert 'not an 835 remittance file' in text and 'VANTREE' not in text
+
+
+def test_an_835_with_no_claims_is_held_rather_than_released(box):
+    box['gate'].write_text('armed\n')
+    f = drop(box, name='remit.835', data=remit835([]))
+    (res,) = dw.run_once(box, seed=3)
+    assert res[0] is False and not f.exists()
+    text = next(p for p in box['outbox'].iterdir() if p.name.endswith('-BLOCKED.txt')).read_text()
+    assert 'FAIL (1)  remittance file: one copy row per service line, or per claim with none, and at least one (raw 0, copy 0)' in text
+    assert not any(p.name.endswith('-deidentified.csv') for p in box['outbox'].iterdir())
+
+
+def test_two_835s_joined_with_other_separators_are_blocked(box):
+    box['gate'].write_text('armed\n')
+    drop(box, name='remit.835', data=remit835(claim(1)) + remit835(claim(2), '|', '>', '\n'))
+    (res,) = dw.run_once(box, seed=3)
+    assert res[0] is False
+    text = next(p for p in box['outbox'].iterdir() if p.name.endswith('-BLOCKED.txt')).read_text()
+    assert 'more than one 835 joined together' in text
+
+
+def test_two_835s_joined_with_the_same_separators_pass():
+    data = remit835(claim(1)) + remit835(claim(2))
+    ok, lines = dw.leak_check('remit.835', data, remit_copy(data))
+    assert ok, failed(lines)
+    assert any('(raw 4, copy 4)' in l for l in lines)
+
+
+def forgiving(monkeypatch, keep_first=False):
+    """A de-identifier whose 835 reader doesn't stop on a transaction that isn't an 835 or on a joined 835 written
+    with other separators, and reads what it can: only its own read of the raw segments can catch that."""
+    real = di.read_835
+
+    def reader(text):
+        try:
+            return real(text)
+        except di.Stopped:
+            if keep_first:                              # only the first interchange
+                return real(text[:text.index('IEA*1*000000001~') + 16])
+            return real(text.replace('ST*837', 'ST*835'))
+    monkeypatch.setattr(di, 'read_835', reader)
+
+
+def test_an_835_reader_that_reads_an_837_is_caught(monkeypatch):
+    forgiving(monkeypatch)
+    data = remit835(claim(1)).replace(b'ST*835*0001', b'ST*837*0001')
+    ok, lines = dw.leak_check('claims.edi', data, remit_copy(data, 'claims.edi'))
+    assert not ok and [l for l in failed(lines)] == \
+        ["FAIL (1)  remittance file: every transaction is an 835, and every ISA has the first one's separators"]
+
+
+def test_an_835_reader_that_drops_a_joined_835_is_caught(monkeypatch):
+    forgiving(monkeypatch, keep_first=True)
+    data = remit835(claim(1)) + remit835(claim(2), '|', '>', '\n')
+    ok, lines = dw.leak_check('remit.835', data, remit_copy(data))
+    assert not ok and [l for l in failed(lines)] == \
+        ["FAIL (1)  remittance file: every transaction is an 835, and every ISA has the first one's separators"]
+
+
+@pytest.mark.parametrize('patient', ['NM1*QC*1*VANTREE*OSWIN*A***MI*SMPMB1209%02d', 'NM1*QC*1*PROVA*MAREN*A***MI*SMPMB1209%02d'])
+def test_a_patient_who_shares_a_name_and_an_initial_with_the_provider_passes(patient):
+    data = remit835(claim(1, patient=patient) + claim(2))
+    ok, lines = dw.leak_check('remit.835', data, remit_copy(data))
+    assert ok, failed(lines)
+
+
+def test_a_patient_initial_left_beside_a_dropped_name_is_still_caught():
+    data = remit835(claim(1) + claim(2))
+    rows = list(csv.reader(io.StringIO(remit_copy(data), newline='')))
+    rows[1][rows[0].index('Rendering Provider')] = '[name], [name] T'
+    buf = io.StringIO()
+    csv.writer(buf, lineterminator='\r\n').writerows(rows)
+    ok, lines = dw.leak_check('remit.835', data, buf.getvalue())
+    assert not ok and any('remittance file: no name word' in l for l in failed(lines))
+
+
+@pytest.mark.parametrize('ref,payer', [('REF*CE*SAMPLE PLAN', 'N1*PR*SAMPLE PLAN Q'),
+                                       ('REF*CE*MEDICARE', 'N1*PR*SAMPLE MEDICARE PLAN')])
+def test_a_plan_name_in_a_reference_segment_passes(ref, payer):
+    data = remit835(claim(1, extra=[ref]) + claim(2)).replace(b'N1*PR*SAMPLE PLAN Q', payer.encode())
+    ok, lines = dw.leak_check('remit.835', data, remit_copy(data))
+    assert ok, failed(lines)
+
+
+def test_a_claim_number_that_matches_a_charge_passes():
+    segs = ['CLP*12345*1*12345.50*900*0*12*991100034401*11*1', 'NM1*QC*1*VANTREE*OSWIN****MI*SMPMB120901',
+            'SVC*HC:99214*12345.50*900**1', 'DTM*472*20260110']
+    data = remit835(segs + claim(2))
+    ok, lines = dw.leak_check('remit.835', data, remit_copy(data))
+    assert ok, failed(lines)
+
+
+EIGHT_CODES = ['99213', '99214', '36415', '81002', '85025', '80053', '93000', '90471']
+
+
+def test_a_small_835_with_varied_procedure_codes_passes():
+    segs = [x for n in range(12) for x in claim(n, codes=(EIGHT_CODES[n % 8], EIGHT_CODES[(n + 3) % 8]))]
+    data = remit835(segs)
+    ok, lines = dw.leak_check('remit.835', data, remit_copy(data))
+    assert ok, failed(lines)
+    assert any('identifiers: no kept column' in l and l.startswith('PASS') for l in lines)
+
+
+def check6(header):
+    text = 'Payer Name,DOS,%s,Pay Amt\n' % header + ''.join(
+        'SAMPLE PLAN A,03/%02d/2026,%s,82.00\n' % (n % 28 + 1, v)
+        for n, v in enumerate([EIGHT_CODES[n % 8] for n in range(24)] if header == 'CPT' else [str(44100 + n) for n in range(24)]))
+    data = text.encode()
+    copy = text.replace(',03/', ',').replace('/2026,', ',')     # dates cut to a year by hand, every other cell kept
+    copy = '\r\n'.join(l if k == 0 else re.sub(r',[0-9]{2},', ',2026,', l, count=1) for k, l in enumerate(copy.splitlines())) + '\r\n'
+    return next(l for l in dw.leak_check('report.csv', data, copy)[1] if 'identifiers: no kept column' in l)
+
+
+def test_five_digit_codes_count_as_codes_only_under_a_procedure_header():
+    assert check6('CPT').startswith('PASS')
+    assert check6('Ref No').startswith('FAIL')       # the same shape under another header is still a list of numbers

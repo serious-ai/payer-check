@@ -54,7 +54,7 @@ For a demo, open it and press every button. For the hands-off scrub, run it in a
 T=$(mktemp -d) && mkdir -p "$T/root/inbox" && echo test > "$T/root/ARMED" && cp sample-data/deid/sample-cpt-payment-report.csv "$T/root/inbox/" && python3 deid_watch.py run-once --root "$T/root" --outbox "$T/outbox" --settle 0 && ls "$T/outbox"
 ```
 
-For an 835 change, run it once more with `sample-data/deid/sample-remit.835` in the inbox: it must pass, with four `remittance file` checks in the report. Then run it twice more in fresh folders: once with that headerless copy in the inbox, which must leave only a `-BLOCKED.txt` that names the header problem, and once with two copies of the sample under different names moved in together, whose leak-check reports must both say the visit codes are shared.
+For an 835 change, run it once more with `sample-data/deid/sample-remit.835` in the inbox: it must pass, with five `remittance file` checks in the report. Then run it twice more in fresh folders: once with that headerless copy in the inbox, which must leave only a `-BLOCKED.txt` that names the header problem, and once with two copies of the sample under different names moved in together, whose leak-check reports must both say the visit codes are shared.
 
 Always pass `--root` and `--outbox`, and never run the installer to test a change.
 

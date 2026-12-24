@@ -1945,6 +1945,68 @@ def test_an_835_saved_as_windows_1252_reads_its_accented_names():
     assert 'VANTR' not in ''.join(f.values()).replace(pick(f, '-visit-code-key.csv'), '')
 
 
+def wrapped(data, width, nl='\r\n'):
+    """An 835 hard-wrapped at a fixed width, as some systems send them: its own line breaks out, then one every width
+    characters, wherever that falls."""
+    t = data.decode().replace('\n', '')
+    return nl.join(t[k:k + width] for k in range(0, len(t), width)).encode() + nl.encode()
+
+
+# 80 and 132 are the usual widths. With the padded ISA, a break at 104 falls just before its component separator, and
+# one at 105 between that separator and the terminator.
+@pytest.mark.parametrize('width,nl', [(80, '\r\n'), (80, '\n'), (132, '\r\n'), (104, '\n'), (105, '\r\n'), (7, '\n')])
+def test_a_wrapped_835_reads_like_the_same_file_unwrapped(width, nl):
+    want = di.run('remit.835', remit(ONE_CLAIM), None, 7)
+    assert di.run('remit.835', wrapped(remit(ONE_CLAIM, term='~'), width, nl), None, 7) == want
+
+
+def test_an_835_ended_by_line_breaks_is_not_read_as_wrapped():
+    want = di.run('remit.835', remit(ONE_CLAIM), None, 7)
+    assert di.run('remit.835', remit(ONE_CLAIM, term='\r\n'), None, 7) == want
+    assert di.run('remit.835', remit(ONE_CLAIM, term='\n\n'), None, 7) == want
+
+
+CLAIM_837 = ['ST*837*0001*005010X222A1', 'BHT*0019*00*SMP0001*20260101*1200*CH', 'NM1*41*2*SAMPLE BILLING*****46*SMP41',
+             'NM1*IL*1*VANTREE*OSWIN****MI*SMPMB120934', 'CLM*SMPENC40817*200***11:B:1*Y*A*Y*Y',
+             'SV1*HC:99214*200*UN*1***1', 'SE*7*0001']
+
+
+def test_an_x12_file_that_is_not_an_835_stops_with_its_own_message():
+    isa = remit([]).decode().split('~')[0]
+    data = ('~\n'.join([isa, 'GS*HC*S*R*20260101*1200*1*X*005010X222A1'] + CLAIM_837 + ['GE*1*1', 'IEA*1*000000001']) + '~\n').encode()
+    with pytest.raises(di.Stopped) as e:
+        di.run('claims.edi', data, None, 7)
+    assert str(e.value) == di.X12_NOT_835 and di.stop_text(e.value) == di.X12_NOT_835
+    with pytest.raises(di.Stopped) as e:                # an 835 with an 837 inside it stops too
+        di.run('remit.835', remit(ONE_CLAIM[:3] + CLAIM_837), None, 7)
+    assert str(e.value) == di.X12_NOT_835
+
+
+def test_two_835s_joined_with_the_same_separators_read_as_one():
+    one = table(pick(di.run('remit.835', remit(ONE_CLAIM), None, 7), '-deidentified.csv'))
+    two = table(pick(di.run('remit.835', remit(ONE_CLAIM) + remit(ONE_CLAIM), None, 7), '-deidentified.csv'))
+    assert two[0] == one[0] and len(two) - 1 == 2 * (len(one) - 1)
+
+
+@pytest.mark.parametrize('el,cm,term', [('|', ':', '~\n'), ('*', ':', '\n'), ('*', '>', '~\n'), ('*', ':', '!')])
+def test_two_835s_joined_with_other_separators_stop(el, cm, term):
+    with pytest.raises(di.Stopped) as e:
+        di.run('remit.835', remit(ONE_CLAIM) + remit(ONE_CLAIM, el, cm, term), None, 7)
+    assert str(e.value) == di.X12_MIXED and di.stop_text(e.value) == di.X12_MIXED
+
+
+def test_a_service_line_with_no_units_counts_one():
+    out = table(pick(di.run('remit.835', remit(ONE_CLAIM[:3] + ['SVC*HC:99213*100*80', 'SVC*HC:36415*10*5**0']), None, 7),
+                     '-deidentified.csv'))
+    assert [r[out[0].index('Units')] for r in out[1:]] == ['1', '0']    # the 835 guide: left out, it is one
+
+
+@pytest.mark.parametrize('sep', ['\u00a7', '\U0001f600'])
+def test_a_separator_outside_ascii_is_not_read_as_an_835(sep):
+    text = remit(ONE_CLAIM).decode().replace('*', sep)
+    assert not di.is_x12(text)
+
+
 def test_the_page_takes_an_835():
     src = PAGE.read_text()
     accept = re.search(r'id="report-file" type="file" accept="([^"]+)"', src).group(1).split(',')
@@ -1957,7 +2019,11 @@ REMIT_SHAPES = {'835-sample': lambda: (SAMPLE_835.name, SAMPLE_835.read_bytes())
                 '835-controls': lambda: ('remit.era', remit(ONE_CLAIM, '\x1d', '\x1f', '\x1c')),
                 '835-empty': lambda: ('remit.x12', remit([])),
                 '835-windows-1252': lambda: ('remit.rmt', remit(ONE_CLAIM).decode().replace('VANTREE', 'VANTRÉÑA').encode('cp1252')),
-                '835-payer-sample': lambda: ('remit.835', (ROOT / 'sample-data' / '835' / 'sample-a-2026-05-08.835').read_bytes())}
+                '835-payer-sample': lambda: ('remit.835', (ROOT / 'sample-data' / '835' / 'sample-a-2026-05-08.835').read_bytes()),
+                '835-wrapped-80': lambda: ('remit.edi', wrapped(SAMPLE_835.read_bytes().replace(b'~\n', b'~'), 80)),
+                '835-wrapped-isa': lambda: ('remit.edi', wrapped(remit(ONE_CLAIM, term='~'), 105, '\n')),
+                '835-joined': lambda: ('remit.835', remit(ONE_CLAIM) + SAMPLE_835.read_bytes()),
+                '835-no-units': lambda: ('remit.835', remit(ONE_CLAIM[:3] + ['SVC*HC:99213*100*80']))}
 
 
 @pytest.mark.parametrize('case', list(REMIT_SHAPES))
@@ -1972,8 +2038,15 @@ def test_page_matches_script_on_835_files(browser, case):
     assert js == py
 
 
-def test_page_stops_on_a_damaged_835_like_the_script(browser):
-    data = b'ISA*00*  *00'
+STOP_SHAPES = {'damaged': (b'ISA*00*  *00', di.X12_UNREADABLE),
+               'cut-after-isa16': (b'ISA*00*0*0*0*0*0*0*0*0*0*0*0*0*0*0*:', di.X12_UNREADABLE),
+               'an-837': ((remit([]).decode().split('~')[0] + '~' + '~'.join(CLAIM_837) + '~').encode(), di.X12_NOT_835),
+               'joined-other-separators': (remit(ONE_CLAIM) + remit(ONE_CLAIM, '|', '>', '\n'), di.X12_MIXED)}
+
+
+@pytest.mark.parametrize('case', list(STOP_SHAPES))
+def test_page_stops_on_an_835_like_the_script(browser, case):
+    data, want = STOP_SHAPES[case]
     with pytest.raises(di.Stopped) as e:
         di.run('remit.835', data, None, 42)
     ctx, page, log = open_page(browser, PAGE.as_uri())
@@ -1982,4 +2055,26 @@ def test_page_stops_on_a_damaged_835_like_the_script(browser):
         try { await window.deidentify.run('remit.835', u8, {}, 42); return 'ran'; } catch (e) { return e.message; } }""",
                         [base64.b64encode(data).decode()])
     ctx.close()
-    assert msg == str(e.value) == di.X12_UNREADABLE
+    assert msg == str(e.value) == want
+
+
+@pytest.mark.parametrize('case', ['non-ascii-separator', 'proto-claim-number'])
+def test_page_matches_script_on_files_near_the_835_and_code_rules(browser, case):
+    """A file whose ISA separator is outside ASCII is read as a CSV by both, and a claim number that is also the
+    name of a JavaScript object's built-in key gets its code on the page as in the script. Made up."""
+    if case == 'non-ascii-separator':
+        data = remit(ONE_CLAIM).decode().replace('*', '\U0001f600').encode()
+    else:
+        data = ('Enc#,Payer Name,DOS,CPT,Pay Amt\n' + ''.join('%s,SAMPLE PLAN A,03/%02d/2026,99214,82.00\n' % (v, n + 1)
+                for n, v in enumerate(['__proto__', 'constructor', '44102', '__proto__', 'toString', '44103']))).encode()
+    ctx, page, log = open_page(browser, PAGE.as_uri())
+    js = page.evaluate("""async ([b64]) => {
+        const u8 = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+        try { return (await window.deidentify.run('report.csv', u8, {}, 42)).files; } catch (e) { return e.message; } }""",
+                       [base64.b64encode(data).decode()])
+    ctx.close()
+    try:
+        py = di.run('report.csv', data, {}, 42)
+    except di.Stopped as e:
+        py = str(e)
+    assert js == py

@@ -175,7 +175,7 @@ ul.plain li{margin:0 0 10px}
 <li><b>The header row has to be real.</b> If the file was saved without its row of column names, the first patient's line would become the headers, so the page stops when that row holds a date, a long number, a phone number, a street address or a comma beside a word no header uses (a Last, First name), repeats a value from the lines below it, or has too few words that name a column (Date, Amt, Payer, Code). Export with the header row on.</li>
 <li><b>Every line has to fit under the header row.</b> A CSV line with more filled cells than the header row stops the page, since a comma inside a name or note without quotes around it would shift the rest of that line under the wrong column names. A copy of the header row printed again further down is left out, and the record counts it. This can't catch every line a stray comma shifts, so look over the copy before sending it.</li>
 <li><b>Total and footer lines</b> are left out: a line that fills fewer than half of the columns most lines fill, like a grand total or a printed-by line, and any line with only one cell filled. A real line with few cells filled can be left out too, so check the count the record gives before sending.</li>
-<li><b>An 835 remittance file</b> becomes a table first, one line per service line (or one for a claim with none), under fixed column names the rules below then handle: the patient's, insured's and corrected names drop, claim, member and check numbers become codes, the service date becomes its year beside the days to payment, and the payer, rendering provider, procedure codes, modifiers, units, amounts, adjustment and remark codes stay. A claim's own adjustments sit on its first line only. Reference numbers (REF), addresses, contact lines, bank details and provider-level adjustments (PLB) aren't read at all, so they never reach the copy.</li>
+<li><b>An 835 remittance file</b> becomes a table first, one line per service line (or one for a claim with none), under fixed column names the rules below then handle: the patient's, insured's and corrected names drop, claim, member and check numbers become codes, the service date becomes its year beside the days to payment, and the payer, rendering provider, procedure codes, modifiers, units, amounts, adjustment and remark codes stay. A claim's own adjustments sit on its first line only. Reference numbers (REF), addresses, contact lines, bank details and provider-level adjustments (PLB) aren't read at all, so they never reach the copy. A file wrapped at a fixed width reads the same as one that isn't, and a file that holds another kind of transaction (an 837 claim file, say) stops.</li>
 <li><b>Account, encounter, claim and member numbers</b> become random codes. A code isn't made from anything about the patient, and the same number always gets the same code, so lines from one visit stay together.</li>
 <li><b>Every date</b> becomes its year. When a report has a service date and a payment date, the days between them are worked out first and added as a column.</li>
 <li><b>Names, addresses, phone numbers and birth dates</b> are dropped, and so is another person named beside a payer word, like Insurance Guarantor or Ins Insured. Ages over 89 show as 90+.</li>
@@ -480,7 +480,7 @@ ul.plain li{margin:0 0 10px}
   var X12_INPUT = 'Input: an X12 835 remittance file (an ERA), read as one line per service line, or one for a claim with ' +
     'none. Its name is left out of these files, since a file name can hold a patient\'s name. Reference numbers ' +
     '(REF), addresses, contact lines, bank details and provider-level adjustments (PLB) aren\'t read.';
-  var X12_START = /^ISA([^A-Za-z0-9 \t\r\n])[0-9]{2}\1/;   /* ISA*00*: the separator, then two digits */
+  var X12_START = /^ISA(?=[\x00-\x7f])([^A-Za-z0-9 \t\r\n])[0-9]{2}\1/;   /* ISA*00*: the separator, then two digits */
   var X12_HEAD = ['Claim #', 'Payer Name', 'Patient Name', 'Member ID', 'Insured Name', 'Insured ID', 'Corrected Name',
     'Payer Claim #', 'Rendering Provider', 'Claim Status', 'Place Of Serv', 'DOS', 'Received Date', 'Check Date',
     'Check #', 'CPT', 'Submitted Code', 'Modifiers', 'Units', 'Billed Amt', 'Pay Amt', 'Alwd Amt', 'Pat Amt'];
@@ -501,20 +501,35 @@ ul.plain li{margin:0 0 10px}
   function x12Date(s) { return /^[0-9]{8}$/.test(s) ? s.slice(4, 6) + '/' + s.slice(6, 8) + '/' + s.slice(0, 4) : ''; }
 
   /* The rows of an 835: a header row, then one row per service line. Separators come from the ISA segment: the
-     element separator after ISA, and the component separator and segment terminator after its sixteenth element. */
+     element separator after ISA, and the component separator and segment terminator after its sixteenth element. A
+     file wrapped at a fixed width has line breaks inside its segments, so when the terminator isn't a line break, line
+     breaks are taken out first. A file that holds another transaction (an 837 claim, say), or a second 835 written with
+     other separators, stops. */
   function read835(text) {
     var t = lstrip(text), el = t[3], at = 3;
-    for (var k = 0; k < 15; k++) {   /* the sixteenth separator, wherever the ISA's padding puts it */
+    for (var n = 0; n < 15; n++) {   /* the sixteenth separator, wherever the ISA's padding puts it */
       at = t.indexOf(el, at + 1);
       if (at < 0) throw new Error(X12_UNREADABLE);
     }
-    if (t.length < at + 3) throw new Error(X12_UNREADABLE);
-    var cm = t[at + 1], term = t[at + 2];
-    if (el === cm || el === term || cm === term || /[A-Za-z0-9 ]|[^\x00-\x7f]/.test(el + cm + term)) throw new Error(X12_UNREADABLE);
+    var k = at + 1;
+    while (t.charAt(k) === '\r' || t.charAt(k) === '\n') k++;   /* a line break before the component separator is a wrap */
+    var cm = t.charAt(k), j = k + 1;
+    while (t.charAt(j) === '\r' || t.charAt(j) === '\n') j++;
+    /* A line break after the component separator ends the ISA when a segment (or nothing) follows it. Otherwise the
+       file is wrapped there, and the terminator is the character after the break. */
+    var term = j > k + 1 && !/^[^A-Za-z]/.test(t.charAt(j)) ? t.charAt(k + 1) : t.charAt(j);
+    if (!cm || !term || el === cm || el === term || cm === term || /[A-Za-z0-9 \r\n]|[^\x00-\x7f]/.test(el + cm) ||
+        /[A-Za-z0-9 ]|[^\x00-\x7f]/.test(term)) throw new Error(X12_UNREADABLE);
+    if (term !== '\r' && term !== '\n') t = t.replace(/[\r\n]/g, '');
     var segs = [];
     t.split(term).forEach(function (raw) {
       raw = raw.replace(/^[\r\n\t ]+|[\r\n\t ]+$/g, '');
-      if (raw) segs.push(raw.split(el).map(function (e) { return e.split(cm); }));
+      if (!raw) return;
+      var seg = raw.split(el).map(function (e) { return e.split(cm); });
+      if (raw.slice(0, 3) === 'ISA' && !/^[A-Za-z0-9]/.test(raw.charAt(3)) &&
+          (raw.charAt(3) !== el || seg.length !== 17 || seg[16].length !== 2 || seg[16][0] !== '' || seg[16][1] !== ''))
+        throw new Error(X12_MIXED);   /* another interchange, written with other separators */
+      segs.push(seg);
     });
     function v(seg, i, j) { j = j || 1; return i < seg.length && j - 1 < seg[i].length ? spaces(seg[i][j - 1]) : ''; }
     function person(seg) {
@@ -547,7 +562,10 @@ ul.plain li{margin:0 0 10px}
       var sid = v(seg, 0), i;
       if (['ST', 'SE', 'GE', 'IEA', 'ISA', 'GS'].indexOf(sid) >= 0) {
         endClaim();
-        if (sid === 'ST') { payer = ''; check = ''; payDate = ''; made = ''; }
+        if (sid === 'ST') {
+          if (v(seg, 1) !== '835') throw new Error(X12_NOT_835);
+          payer = ''; check = ''; payDate = ''; made = '';
+        }
       } else if (sid === 'BPR') payDate = v(seg, 16);
       else if (sid === 'TRN') check = v(seg, 2);
       else if (sid === 'N1' && claim === null && v(seg, 1) === 'PR') payer = v(seg, 2);
@@ -582,7 +600,7 @@ ul.plain li{margin:0 0 10px}
         var base = !claim.lines ? claim.row : Object.assign({}, claim.row, { 'Claim Adj Reason Cds': '', 'Claim Adj Amt': '' });
         var mods = [3, 4, 5, 6].map(function (j) { return v(seg, 1, j); }).filter(function (m) { return m; });
         line = Object.assign({}, base, { 'CPT': v(seg, 1, 2), 'Submitted Code': v(seg, 6, 2), 'Modifiers': mods.join(' '),
-          'Units': v(seg, 5), 'Billed Amt': v(seg, 2), 'Pay Amt': v(seg, 3), 'DOS': claim.dos,
+          'Units': v(seg, 5) || '1', 'Billed Amt': v(seg, 2), 'Pay Amt': v(seg, 3), 'DOS': claim.dos,
           'Alwd Amt': '', 'Pat Amt': '', 'Remark Cds': '', adj: [], pr: null });
       } else if (line === null) return;
       else if (sid === 'DTM' && (v(seg, 1) === '472' || v(seg, 1) === '150')) line['DOS'] = x12Date(v(seg, 2)) || line['DOS'];
@@ -739,6 +757,11 @@ ul.plain li{margin:0 0 10px}
     "saved in another format: open it in Excel, save it again as .xlsx or .csv, and run it again";
   var X12_UNREADABLE = "the file starts like an 835 remittance file (an ERA), but its first segment (ISA) couldn't be read. " +
     "It may be damaged or cut off: download it again from the clearinghouse or payer portal, and run it again";
+  var X12_NOT_835 = "the file is an X12 file, but not an 835 remittance file (an ERA): it holds another kind of transaction, such " +
+    "as a claim (837) or a claim status (277). Download the 835 from the clearinghouse or payer portal, and run " +
+    "it again";
+  var X12_MIXED = "the file holds more than one 835 joined together, and a later one is written with other separators, so it " +
+    "can't be read the same way. Save each 835 as its own file, and run them one at a time";
   function extraCells(row) {
     return 'row ' + row + ' of the file has more cells than the header row, so its values may sit under the wrong column ' +
       'names (a comma inside a name or note needs quotes around the value). Export or save the file again and run it again';
@@ -1170,13 +1193,13 @@ ul.plain li{margin:0 0 10px}
       var keyRows = [], prefixAt = 0;
       cols.forEach(function (c) {
         if (c.action !== 'code') return;
-        var distinct = [], known = {};
+        var distinct = [], known = Object.create(null);
         body.forEach(function (r) { var v = codeValue(r[c.i][0]); if (v && !Object.prototype.hasOwnProperty.call(known, v)) { known[v] = 1; distinct.push(v); } });
         var w = Math.max(4, String(distinct.length).length);
         var prefix = PREFIXES[prefixAt % PREFIXES.length] + (prefixAt < PREFIXES.length ? '' : String(Math.floor(prefixAt / PREFIXES.length)));
         prefixAt++;
         var order = shuffled(distinct.length, mulberry32((seed + 0x9E3779B9 * (c.i + 1)) >>> 0));
-        c.map = {}; c.rank = {}; c.distinct = distinct.length;
+        c.map = Object.create(null); c.rank = Object.create(null); c.distinct = distinct.length;
         order.forEach(function (k, n) { c.map[distinct[k]] = prefix + pad(n + 1, w); c.rank[distinct[k]] = n; });
         distinct.forEach(function (v) { keyRows.push([c.name, v, c.map[v]]); });
       });
@@ -1187,7 +1210,7 @@ ul.plain li{margin:0 0 10px}
       var derived = svc && pay ? 'Days from ' + svc.name + ' to ' + pay.name : null;
       if (derived) yearCols.forEach(function (c) { if (c !== svc) { c.action = 'drop'; c.reason = SECOND_DATE; } });
 
-      var inline = {}, missingDays = 0, unreadable = {}, outRows = [];
+      var inline = {}, missingDays = 0, unreadable = Object.create(null), outRows = [];
       var firstCode = cols.filter(function (c) { return c.action === 'code'; })[0] || null;
       var nameCols = cols.filter(function (c) { return c.named; }).map(function (c) { return c.i; });
       var names = Object.create(null), pairs = Object.create(null), anyPair = false, anyName = false;   /* every name in the file, not only the row's own */

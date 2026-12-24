@@ -27,7 +27,7 @@ source, not from the visit numbers, each file's key holds its own rows and stays
 and leak-check report says the codes are shared. A run waits until the inbox has been quiet for SETTLE_SECONDS, so
 files moved in together run together. Drop one practice's files at a time, and a file alone for codes of its own.
 """
-import argparse, csv, hashlib, io, os, re, secrets, shutil, subprocess, sys, time, unicodedata, zipfile
+import argparse, csv, hashlib, io, os, re, secrets, shutil, string, subprocess, sys, time, unicodedata, zipfile
 from datetime import datetime
 from pathlib import Path
 
@@ -95,6 +95,7 @@ def name_column(h):
     ws = set(header_words(h))
     return bool(ws) and 'employer' not in ws and bool((ws & NAME_WORDS and ws & (PERSON_WORDS | {'name'}))
                                                       or ws <= BARE_WORDS)
+PROC_WORDS = {'cpt', 'cpts', 'hcpcs', 'proc', 'procedure', 'procedures'}
 REASON_WORDS = {'reason', 'reasons', 'rsn', 'remark', 'remarks', 'rmk'}
 CODE_HDR_WORDS = {'code', 'codes', 'cd', 'cds', 'carc', 'rarc'}
 DESC_WORDS = {'desc', 'descr', 'descrip', 'description', 'descriptions'}
@@ -203,7 +204,7 @@ def raw_rows(data):
 # a claim, so a reader mistake that put one in a kept column is caught here. The rendering provider, payers and the
 # payee may be named in the copy, and so may the codes and amounts the copy keeps, so words and values found there
 # are not counted.
-REMIT_START = re.compile(r'[ \t\r\n]*ISA(?P<el>[^A-Za-z0-9 \t\r\n])[0-9][0-9](?P=el)')
+REMIT_START = re.compile(r'[ \t\r\n]*ISA(?P<el>[\x00-\x08\x0b\x0c\x0e-\x1f!-/:-@\[-`{-\x7f])[0-9][0-9](?P=el)')   # ASCII
 NAMED_OK = {'82', 'PR', 'TT', 'PE'}     # NM1 entity codes the copy may name: the rendering provider, payers, the payee
 KEPT_SEGS = {'SVC', 'CAS', 'AMT', 'QTY', 'LQ', 'MOA', 'MIA'}      # segments whose values the copy may keep
 
@@ -232,31 +233,44 @@ def remit_tokens(text, keep_order=False):
 def remit_secrets(data):
     """From an 835's raw segments: the name words of every person NM1 that isn't the rendering provider, a payer or
     the payee (words), each such person's words (people), claim, member, check, bank account and reference numbers
-    (ids, and long_ids for those of more than one word), and the rows the copy should have. A value the raw file also
-    holds where the copy may keep it is left out of each."""
+    (ids, and long_ids for those of more than one word), the procedure codes of its service lines (codes), the rows
+    the copy should have, and what doesn't fit one reading of the file (odd): a transaction that isn't an 835, or a
+    later ISA with other separators. A value the raw file also holds where the copy may keep it is left out of each."""
     t = remit_text(data).lstrip(' \t\r\n')
     el = t[3]
     parts = t.split(el, 16)                             # the ISA's sixteenth element starts the seventeenth part
-    if len(parts) < 17 or len(parts[16]) < 2:
+    m = re.match(r'[\r\n]*([^\r\n])([\r\n]*)(.?)', parts[16], re.S) if len(parts) == 17 else None
+    if not m or not (m.group(2) or m.group(3)):
         raise di.Stopped(di.X12_UNREADABLE)
-    cm, term = parts[16][0], parts[16][1]
-    segs = [[e.split(cm) for e in x.strip(' \t\r\n').split(el)] for x in t.split(term) if x.strip(' \t\r\n')]
+    cm, breaks, after = m.groups()                      # a line break before the component separator is a wrap
+    # A line break after it ends the ISA when a segment id or the end of the file comes next. Else the file is
+    # wrapped at a fixed width, the terminator comes after the break, and every line break is taken out.
+    term = breaks[0] if breaks and (after == '' or after in string.ascii_letters) else after
+    if term not in ('\r', '\n'):
+        t = re.sub(r'[\r\n]', '', t)
+    pieces = [x.strip(' \t\r\n') for x in t.split(term)]
+    segs = [[e.split(cm) for e in x.split(el)] for x in pieces if x]
+    odd = sum(1 for x in pieces if x.startswith('ISA') and len(x) > 3 and not x[3].isalnum()
+              and (x[3] != el or x.count(el) != 16 or not x.endswith(el + cm)))
 
     def val(seg, i):
         return seg[i] if i < len(seg) else []
 
     def readings(v):
         return {unseen_out(v).strip(), unseen_out(v, ' ').strip()} - {''}
-    people, ids, kept_words, kept_vals = [], set(), set(), set()
+    people, ids, kept_words, kept_vals, codes = [], set(), set(), set(), set()
     rows, lines = 0, None                               # lines: service lines in the open claim, None outside one
     for seg in segs:
         sid = ''.join(val(seg, 0)).strip()
+        if sid == 'ST' and ''.join(val(seg, 1)).strip() != '835':
+            odd += 1
         if sid in ('CLP', 'LX', 'PLB', 'ST', 'SE', 'GS', 'GE', 'ISA', 'IEA'):
             rows += lines == 0                          # the claim before had no service line: it is one row
             lines = 0 if sid == 'CLP' else None
         if sid == 'SVC' and lines is not None:
             lines += 1
             rows += 1
+            codes |= {v for i in (1, 6) for v in readings(val(seg, i)[1] if len(val(seg, i)) > 1 else '')}
         if sid == 'NM1':
             names = {w for i in (3, 4, 5, 7) for c in val(seg, i) for v in readings(c)
                      for w in re.findall(r'[^\W\d_]+', unicodedata.normalize('NFC', v).lower())}
@@ -280,10 +294,14 @@ def remit_secrets(data):
     rows += lines == 0
     kept_words |= {w for v in kept_vals for w in remit_tokens(v)}
     ids = {v.lower() for v in ids if len(v) >= 3 and not re.fullmatch(r'-?[0-9]{1,4}', v)} - kept_vals
+    ids = {v for v in ids if not remit_tokens(v) <= kept_words}   # a plan name in REF*CE, or a charge's dollars
     words = set().union(*people) - kept_words if people else set()
     split = {v for v in ids if len(remit_tokens(v)) != 1}
-    # A word that isn't kept fails on its own (words), so a full name only needs looking for among the kept ones
-    return {'words': words, 'people': [ws & kept_words for ws in people if len(ws & kept_words) >= 2], 'rows': rows,
+    # A word that isn't kept fails on its own (words), so a full name only needs looking for among the kept ones. An
+    # initial that is kept doesn't make a full name: a patient and a rendering provider can share a first name and one.
+    people = [{w for w in ws & kept_words if len(w) > 1} for ws in people]
+    return {'words': words, 'people': [ws for ws in people if len(ws) >= 2], 'rows': rows,
+            'codes': codes, 'odd': odd,
             'ids': {next(iter(remit_tokens(v))) for v in ids - split},
             'long_ids': {' '.join(remit_tokens(v, keep_order=True)) for v in split if remit_tokens(v)}}
 
@@ -466,6 +484,7 @@ def leak_check(name, data, deid_csv, record=None, seed=None, visit_map=None):
     if n:                                               # stop before any header is quoted in the report
         return False, ['FAIL (%d)  headers: the raw header row reads as a line of data, so nothing else was checked' % n]
     remit = is_835(data)
+    sec = remit_secrets(data) if remit else None       # check 13 reads the raw segments itself
     reprint = header_copy(rh)
     copies = 0 if remit else sum(1 for r in every if reprint(r))
     every = every if remit else [r for r in every if not reprint(r)]   # the header printed again later is not a line
@@ -623,13 +642,17 @@ def leak_check(name, data, deid_csv, record=None, seed=None, visit_map=None):
                 cols.add(h)
     check('dates: every date column holds a year only', n, ', '.join(sorted(cols)))
 
-    # 6. a kept column must not look like an identifier (many distinct long numbers)
+    # 6. a kept column must not look like an identifier (many distinct long numbers). A five-digit value in a column
+    # named for procedure codes is a CPT code, and so is a code an 835's own service lines hold.
     n, cols = 0, []
+    codes = sec['codes'] if remit else set()
     for j, h in enumerate(oh):
         vals = [o[j].strip() for o in orows if j < len(o) and o[j].strip()]
         if len(vals) < 20 or amount_header(h):
             continue
-        idlike = [v for v in vals if re.fullmatch(r'[A-Za-z]{0,3}-?[0-9]{5,}', v) and not CODE_VALUE.match(v)]
+        proc = bool(set(header_words(h)) & PROC_WORDS)
+        idlike = [v for v in vals if re.fullmatch(r'[A-Za-z]{0,3}-?[0-9]{5,}', v) and not CODE_VALUE.match(v)
+                  and v not in codes and not (proc and re.fullmatch(r'[0-9]{5}', v))]
         if len(idlike) >= 0.5 * len(vals) and len(set(idlike)) >= 0.3 * len(idlike):
             n += 1
             cols.append(h)
@@ -773,7 +796,6 @@ def leak_check(name, data, deid_csv, record=None, seed=None, visit_map=None):
     # patient or insured, no two words of one such name in one cell, no claim, member, check or reference number, and
     # one copy row per service line, or per claim with none
     if remit:
-        sec = remit_secrets(data)
         owner, first = {}, {}                          # by word: the people it names; by first word: long numbers
         for p, ws in enumerate(sec['people']):
             for w in ws:
@@ -801,8 +823,9 @@ def leak_check(name, data, deid_csv, record=None, seed=None, visit_map=None):
               'the copy may hold elsewhere checked)' % format(len(sec['people']), ','), m)
         check('remittance file: no claim, member, check or reference number from its segments appears (%s checked)'
               % format(len(sec['ids']) + len(sec['long_ids']), ','), k)
-        check('remittance file: one copy row per service line, or per claim with none (raw %d, copy %d)'
-              % (sec['rows'], len(orows)), abs(sec['rows'] - len(orows)))
+        check('remittance file: one copy row per service line, or per claim with none, and at least one (raw %d, copy %d)'
+              % (sec['rows'], len(orows)), abs(sec['rows'] - len(orows)) + (sec['rows'] == 0))
+        check('remittance file: every transaction is an 835, and every ISA has the first one\'s separators', sec['odd'])
     else:
         check('remittance file: not an 835, so no segment checks', 0)
 
