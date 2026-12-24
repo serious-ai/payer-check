@@ -168,8 +168,10 @@ A = re.ASCII
 MON = r'(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?'
 MONX = (r'(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|'
         r'oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)(?![a-z])\.?')        # a month word, not the start of a longer word
-DATES_IN_TEXT = (r'(?<![a-z])' + MONX + r'[-/., ]{0,2}[0-9]{1,2}(?:st|nd|rd|th)?(?:[-/., ]{0,2}(?:[0-9]{4}|[0-9]{2}))?(?![0-9])'
-                 # Mar 4, Mar4, Mar/4/1962, March.4.1962, Mar 4th, 2026, Mar42026
+DATES_IN_TEXT = (r'(?<![a-z])' + MONX + r'[-/., ]{0,2}(?:(?:19|20)[0-9]{2}|(?:0?[1-9]|[12][0-9]|3[01])(?:st|nd|rd|th)?'
+                 r'(?:[-/., ]{1,2}[0-9]{2}|[-/., ]{0,2}(?:19|20)[0-9]{2})?)(?![0-9])'
+                 # Mar 4, Mar4, Mar/4/1962, March.4.1962, Mar 4th, 2026, Mar42026, March 1962: a day from 1 to 31 or a
+                 # year, so a code after a month word stays (Oct 92134)
                  r'|(?<![-a-z0-9])[0-9]{1,2}(?:st|nd|rd|th)?(?: of)?[-/., ]{0,2}' + MONX + r'(?:[-/., ]{0,2}(?:[0-9]{4}|[0-9]{2})(?![0-9]))?'
                  # 4 Mar, 4-Mar-26, 4.Mar.1962, 4th of March 1962, 4MAR2026 (not CO-16 Mar, a code beside a month)
                  r'|(?<![0-9a-z])(?:19|20)[0-9]{2}[-/., ]{0,2}' + MONX + r'(?:[-/., ]{0,2}[0-9]{1,2}(?![0-9]))?'   # 2026 Mar, 2026Mar, 1962-Mar-04
@@ -310,7 +312,7 @@ def ymd(y, m, d):
 
 def parse_date(cell):
     """A date from a cell: an Excel date serial, or text like 11/21/2025, 11-21-25 or 2025-11-21."""
-    v, serial = cell
+    v, serial = cell[0], cell[1]
     if serial is not None:
         return serial
     s = v.strip()
@@ -330,8 +332,16 @@ def parse_date(cell):
 csv.field_size_limit(2 ** 31 - 1)          # a long cell is read whole, as the page reads it
 
 
+# A CSV that isn't UTF-8 or UTF-16 is read as Windows-1252, the character set Windows programs save in, so its curly
+# quotes, dashes and bullets (bytes 0x80 to 0x9F) read as the punctuation they are and still part two words. The five
+# bytes that set leaves unused read as the control characters at those places, as a browser reads them.
+WINDOWS_1252 = dict(zip(range(0x80, 0xa0), '\u20ac\x81\u201a\u0192\u201e\u2026\u2020\u2021\u02c6\u2030\u0160\u2039\u0152\x8d\u017d\x8f'
+                                           '\x90\u2018\u2019\u201c\u201d\u2022\u2013\u2014\u02dc\u2122\u0161\u203a\u0153\x9d\u017e\u0178'))
+
+
 def read_csv(data):
-    """Comma-separated text: UTF-16 with its byte order mark (as some Windows tools save a CSV), else UTF-8, else Latin-1."""
+    """Comma-separated text: UTF-16 with its byte order mark (as some Windows tools save a CSV), else UTF-8, else
+    Windows-1252."""
     try:
         if data[:2] in (b'\xff\xfe', b'\xfe\xff'):
             text = data.decode('utf-16')
@@ -339,7 +349,7 @@ def read_csv(data):
             try:
                 text = data.decode('utf-8-sig')
             except UnicodeDecodeError:
-                text = data.decode('latin-1')
+                text = data.decode('latin-1').translate(WINDOWS_1252)
         return [[(v, None) for v in r] for r in csv.reader(io.StringIO(text, newline=''))]
     except (UnicodeDecodeError, csv.Error):
         raise Stopped(UNREADABLE) from None
@@ -700,28 +710,120 @@ def counted_words(text):
     return out
 
 
-def full_names(text, pairs, counts):
-    """Two counted words of one row's names from the file's name columns, side by side or with one middle name
-    between (and only spaces, commas, periods, hyphens, apostrophes or initials otherwise), become [name]. A second
-    look skips joining words, so they may sit between (QUENNA DE LA ZORVIA). A single word stays, so a payer word that
-    is also a surname (Cross) stays."""
+NAME_GAP = re.compile("[ \t,.'\\-\u2010-\u2015\u2018\u2019]*")       # with dashes and curly apostrophes
+
+
+def name_spans(text, pairs):
+    """Where full_names finds a name in text: the start and end of each word it hides, in order."""
     every = [m for m in NAME_WORD.finditer(text) if len(key(m.group(0))) >= 2]
-    hit = set()
+    hit = {}
     for ms in (every, [m for m in every if key(m.group(0)) not in CONNECTORS]):
         for k in range(len(ms)):
             for b in ms[k + 1:k + 3]:                   # side by side, or with one middle name between
                 a = ms[k]
-                if (key(a.group(0)), key(b.group(0))) in pairs and re.fullmatch("[ \t,.'\\-]*", NAME_WORD.sub('', text[a.end():b.start()])):
-                    hit |= {a.start(), b.start()}
-    if not hit:
+                if (key(a.group(0)), key(b.group(0))) in pairs and NAME_GAP.fullmatch(NAME_WORD.sub('', text[a.end():b.start()])):
+                    hit[a.start()], hit[b.start()] = a.end(), b.end()
+    return sorted(hit.items())
+
+
+def full_names(text, pairs, counts):
+    """Two counted words of one row's names from the file's name columns, side by side or with one middle name
+    between (and only spaces, commas, periods, hyphens or dashes, apostrophes or initials otherwise), become [name]. A
+    second look skips joining words, so they may sit between (QUENNA DE LA ZORVIA). A single word stays, so a payer
+    word that is also a surname (Cross) stays."""
+    spans = name_spans(text, pairs)
+    if not spans:
         return text
-    counts['names'] = counts.get('names', 0) + len(hit)
+    counts['names'] = counts.get('names', 0) + len(spans)
     out, at = [], 0
-    for m in every:
-        if m.start() in hit:
-            out += [text[at:m.start()], '[name]']
-            at = m.end()
+    for start, end in spans:
+        out += [text[at:start], '[name]']
+        at = end
     return ''.join(out) + text[at:]
+
+
+def read_at(text, spaces):
+    """text with a space put in at each of the offsets spaces (in order), and, for each character of the result, that
+    character's offset in text (-1 for a space put in)."""
+    parts, src, at = [], [], 0
+    for b in spaces:
+        parts += [text[at:b], ' ']
+        src += list(range(at, b)) + [-1]
+        at = b
+    parts.append(text[at:])
+    src += range(at, len(text))
+    return ''.join(parts), src
+
+
+def readings(text, breaks):
+    """The ways to read a cell's text where characters that show nothing were taken out from between two letters
+    (breaks, from hidden_breaks): each one read as nothing, as inside a word (Pri<zero-width space>ya), or as a space,
+    as between two words (Priya<zero-width space>Quorvel). Every combination when a cell has up to four, otherwise
+    all as nothing or all as spaces. Each reading is a pair from read_at. The first reading is text as it is."""
+    if len(breaks) <= 4:
+        picks = [[b for k, b in enumerate(breaks) if mask >> k & 1] for mask in range(1 << len(breaks))]
+    else:
+        picks = [[], list(breaks)]
+    return [read_at(text, pick) for pick in picks]
+
+
+def name_reading(text, breaks, names, most=False):
+    """The offsets among breaks to read as spaces so that as many letters of each word of text as can be fall in words
+    of the file's names, so a cell with many characters that show nothing, inside two names and between them, still
+    reads as two names. A tie parts a word fewer times or, with most, into more words of names first (DE LA ZORVIA
+    rather than DE LAZORVIA, where the file's names hold both)."""
+    out = []
+    for m in NAME_WORD.finditer(text):
+        points = [m.start()] + [b for b in breaks if m.start() < b < m.end()] + [m.end()]
+        if len(points) == 2:
+            continue
+        best = [(0, 0, 0, [])] + [None] * (len(points) - 1)     # for each start of the word: (letters, words, -parts, offsets)
+        for j in range(1, len(points)):
+            for i in range(j):
+                piece = text[points[i]:points[j]]
+                w = key(piece)
+                hit = len(w) >= 2 and w in names
+                score = (best[i][0] + (len(piece) if hit else 0), best[i][1] + (1 if hit and most else 0),
+                         best[i][2] - (1 if i else 0), best[i][3] + ([points[i]] if i else []))
+                if best[j] is None or score[:3] > best[j][:3]:
+                    best[j] = score
+        out += best[-1][3]
+    return out
+
+
+def cell_texts(cell):
+    """A cell's text and, when characters that show nothing were taken out from between two of its letters, its
+    other readings."""
+    return [cell[0]] if len(cell) < 3 else [t for t, _ in readings(cell[0], cell[2])]
+
+
+def hidden_names(text, breaks, pairs, names, single, counts):
+    """A kept cell's text where characters that show nothing were taken out from between two letters (at breaks),
+    looked at in its other readings and in the two name_reading gives, so a name that only such characters joined or
+    split is still found. A name found in any reading becomes [name]: with single (a column kept by hand) any word of
+    a name, otherwise two words of one row's names, as full_names finds them. The other rules then run on the text as
+    usual."""
+    marked = set()
+    views = readings(text, breaks)[1:] + [read_at(text, name_reading(text, breaks, names, most)) for most in (False, True)]
+    for view, src in views:
+        spans = ([m.span() for m in NAME_WORD.finditer(view) if key(m.group(0)) in names] if single
+                 else name_spans(view, pairs))
+        for start, end in spans:
+            marked |= {src[p] for p in range(start, end) if src[p] >= 0}
+    if not marked:
+        return text
+    out, n, k = [], 0, 0
+    while k < len(text):
+        if k in marked:
+            while k in marked:
+                k += 1
+            out.append('[name]')
+            n += 1
+        else:
+            out.append(text[k])
+            k += 1
+    counts['names'] = counts.get('names', 0) + n
+    return ''.join(out)
 
 
 def scrub(cell, counts, amounts=False, names=None, runs=True, short=False, streets=False):
@@ -780,13 +882,31 @@ HIDDEN_CHARS = re.compile(r'[\x00-\x08\x0e-\x1b\x7f-\x84\x86-\x9f\u00ad\u034f\u0
 ODD_SPACES = re.compile(r'[\x0b\x0c\x1c-\x1f\x85\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]')
 
 
+HIDDEN_RUN = re.compile(HIDDEN_CHARS.pattern + '+')
+LETTER = re.compile('[%s]' % LETTERS)
+
+
 def clean(v):
     return ODD_SPACES.sub(' ', HIDDEN_CHARS.sub('', v))
 
 
+def hidden_breaks(v):
+    """The offsets in clean(v) where clean took characters that show nothing out from between two letters. Such a
+    character can sit inside a word or between two, so the name checks read the cell both ways (see readings)."""
+    parts = HIDDEN_RUN.split(v)
+    out, at = [], 0
+    for k in range(len(parts) - 1):
+        at += len(parts[k])
+        if parts[k] and parts[k + 1] and LETTER.match(parts[k][-1]) and LETTER.match(parts[k + 1][0]):
+            out.append(at)
+    return tuple(out)
+
+
 def read_rows(data):
-    """(rows, sheet name) from an Excel file, (rows, None) from a CSV, every cell cleaned. A file the reader can't
-    read stops with UNREADABLE, which quotes nothing from it, since a parser's own error can quote a cell."""
+    """(rows, sheet name) from an Excel file, (rows, None) from a CSV, every cell cleaned. A cell that had characters
+    that show nothing taken out from between two letters carries their offsets (hidden_breaks) as a third part. A file
+    the reader can't read stops with UNREADABLE, which quotes nothing from it, since a parser's own error can quote a
+    cell."""
     if data[:2] == b'PK':
         try:
             rows, sheet = read_xlsx(data)
@@ -794,7 +914,15 @@ def read_rows(data):
             raise Stopped(UNREADABLE) from None
     else:
         rows, sheet = read_csv(data), None
-    return [[(clean(v), d) for v, d in r] for r in rows], sheet
+    out = []
+    for r in rows:
+        row = []
+        for v, d in r:
+            t = clean(v)
+            b = hidden_breaks(v) if t != v else ()
+            row.append((t, d, b) if b else (t, d))
+        out.append(row)
+    return out, sheet
 
 
 def code_value(v):
@@ -968,9 +1096,10 @@ def run(filename, data, overrides=None, seed=None, visit_map=None):
     name_cols = [c['i'] for c in cols if c['named']]
     names, pairs = set(), set()                         # every name in the file, not only the row's own
     for r in body:
-        every = [w for i in name_cols for w in words_of(r[i][0]) if len(w) >= 2]
+        texts = [t for i in name_cols for t in cell_texts(r[i])]   # a cell with characters that show nothing, each way
+        every = [w for t in texts for w in words_of(t) if len(w) >= 2]
         names |= set(every)
-        ws = [w for i in name_cols for w in counted_words(r[i][0])]   # First Name and Last Name pair up across columns
+        ws = [w for t in texts for w in counted_words(t)]   # First Name and Last Name pair up across columns
         if len(set(ws)) >= 2:                           # each distinct word once, so a long cell stays quick
             pairs |= {(a, b) for a in set(ws) for b in set(ws) if a != b}
         else:                                           # too few counted words (Van Zorvia): pair all but two joining words
@@ -993,6 +1122,8 @@ def run(filename, data, overrides=None, seed=None, visit_map=None):
                 m = re.match(r'\s*([0-9]+)', v) if cell[1] is None else None
                 v = ('90+' if int(m.group(1)) > 89 else m.group(1)) if m else ''
             else:
+                if len(cell) > 2 and cell[1] is None and (names if c['scan'] else pairs):
+                    cell = (hidden_names(v, cell[2], pairs, names, c['scan'], inline), None)
                 v = scrub(cell, inline, c['reason'] == 'an amount or count', names if c['scan'] else None, c['runs'],
                           c['scan'], c['scan'] or c['payer'])
                 if not c['scan'] and pairs:

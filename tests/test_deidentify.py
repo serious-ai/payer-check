@@ -64,8 +64,9 @@ def test_sample_meets_safe_harbor():
         assert gone not in head
     assert 'SAMPLE PATIENT' not in text and 'SMP' not in text and '(805)' not in text and '805-555' not in text
     payers = {r[head.index('Payer Name')] for r in rows}
-    assert {'SAMPLE PLAN B EFF [date]', 'SAMPLE PLAN D EFF [date]', 'SAMPLE PLAN C MBR M[number]'} <= payers
-    assert '2048193' not in text and 'JAN2026' not in text and '14.Mar' not in text
+    assert {'SAMPLE PLAN B EFF [date]', 'SAMPLE PLAN D EFF [date]', 'SAMPLE PLAN C MBR M[number]',
+            'SAMPLE PLAN B GUAR [name]', 'SAMPLE PLAN C GRP OCT 92134'} <= payers
+    assert '2048193' not in text and 'JAN2026' not in text and '14.Mar' not in text and 'SAMPLEPATIENT' not in text
     encs = set(re.findall(r'\b441[0-9]{4}\b', original))
     assert encs and not any(e in text for e in encs), 'an encounter number survived'
     assert not re.search(r'[0-9]{1,2}/[0-9]{1,2}/[0-9]{2,4}', text), 'a full date survived'
@@ -1631,7 +1632,7 @@ def test_a_long_name_cell_finishes_quickly():
 # variation selector, a filler, a tag).
 HIDDEN = (['Pri\u200bya Quorvel', 'Priya Quor\u00advel', '\u200fPriya Quorvel', 'Priya\u00a0Quorvel', '\ufeffPriya Quorvel',
            'Priya\u2009Quorvel', 'Pri\u2060ya Quor\u200dvel']
-          + ['Pri%sya Quorvel' % c for c in '\u034f\ufe0f\u180b\u3164\u17b4\u2065\U000e0020\U0001d173\u061c\x00\x01\x7f\x80']
+          + ['Pri%sya Quorvel' % c for c in '\u034f\ufe0f\u180b\u3164\u17b4\u2065\U000e0020\U000e0100\U0001d173\u061c\x00\x01\x7f\x80']
           + ['Priya%sQuorvel' % c for c in '\x0b\x0c\x1c\x85\u2028\u3000\u202f\u1680'])
 
 
@@ -1649,6 +1650,78 @@ def test_a_name_written_with_hidden_characters_is_still_hidden(cell):
     name, data = hidden_file(cell)
     out = table(pick(di.run(name, data, None, 7), '-deidentified.csv'))
     assert {r[out[0].index('Payer Name')] for r in out[1:]} == {'SAMPLE PLAN A', '[name] [name]'}
+
+
+# A character that shows nothing between two words, not inside one: taken out, it would run them together, so the
+# name checks read each such character both ways, as nothing and as a space, in every combination when a cell has a few.
+BETWEEN = '\x00\x01\x7f\x9f\u00ad\u034f\u180b\u200b\u200d\u2060\u2065\u3164\ufe0f\ufeff\U000e0020\U000e0100'
+HIDDEN_BETWEEN = (['Priya%sQuorvel' % c for c in BETWEEN]
+                  + ['Pri\u200bya\u200bQuorvel', 'Pri\u00adya\u2060Quor\u200bvel'])     # inside one word and between two
+
+
+def hidden_between_file(cell=None):
+    """The patient's name typed into a payer cell and a remark with a character that shows nothing between first and
+    last name, and a line whose name cell has one there. Made up."""
+    lines = ['Enc#,Patient Name,DOS,Payer Name,CPT,Pay Amt,Remark']
+    for n in range(2 * len(HIDDEN_BETWEEN)):
+        typed = cell or HIDDEN_BETWEEN[n // 2]
+        payer, remark = (typed, 'seen %s today' % typed.lower()) if n % 2 else ('SAMPLE PLAN A', 'seen today')
+        lines.append('%d,"QUORVEL, PRIYA",03/%02d/2026,%s,99214,82.00,%s' % (9000 + n, n % 28 + 1, payer, remark))
+    lines.append('9900,Zenna\u200bAmbrel,03/02/2026,ZENNA AMBREL,99213,70.00,seen today')
+    return 'report.csv', ('\n'.join(lines) + '\n').encode()
+
+
+@pytest.mark.parametrize('cell', HIDDEN_BETWEEN)
+def test_a_character_that_shows_nothing_between_two_names_still_hides_them(cell):
+    name, data = hidden_between_file(cell)
+    out = table(pick(di.run(name, data, {'Remark': 'keep'}, 7), '-deidentified.csv'))
+    payer, remark = out[0].index('Payer Name'), out[0].index('Remark')
+    assert {r[payer] for r in out[1:]} == {'SAMPLE PLAN A', '[name]', '[name] [name]'}
+    assert {r[remark] for r in out[1:]} == {'seen today', 'seen [name] today'}
+
+
+# A CSV saved in the Windows character set: its curly apostrophes, dashes and bullets read as punctuation, so they
+# still part two words, in the name column and in a payer cell, and a dash or curly apostrophe may sit between two
+# words of a name. Made up.
+WINDOWS = [('O\u2019QUORVEL, PRIYA', "SELECT PLAN PRIYA O'QUORVEL", "SELECT PLAN [name] O'[name]"),
+           ('O\u2019QUORVEL, PRIYA', 'SELECT PLAN PRIYA O\u2019QUORVEL', 'SELECT PLAN [name] O\u2019[name]'),
+           ('QUORVEL\u2013ZIM, PRIYA', 'PRIYA QUORVEL', '[name] [name]'),
+           ('ZORVIA, QUENNA', 'Quenna\u2013Zorvia \u2022 SAMPLE PLAN\u2122 \u2014 HMO',
+            '[name]\u2013[name] \u2022 SAMPLE PLAN\u2122 \u2014 HMO')]
+
+
+def windows_file():
+    lines = ['Enc#,Patient Name,DOS,Payer Name,CPT,Pay Amt']
+    for n in range(4 * len(WINDOWS)):
+        patient, payer, _ = WINDOWS[n % len(WINDOWS)]
+        lines.append('%d,"%s",03/%02d/2026,"%s",99214,82.00' % (9300 + n, patient, n + 1, payer if n < 12 else 'SAMPLE PLAN A'))
+    return 'report.csv', ('\n'.join(lines) + '\n').encode('cp1252')
+
+
+def test_a_windows_csv_reads_its_punctuation_as_punctuation():
+    name, data = windows_file()
+    assert b'\x92' in data and b'\x96' in data and b'\x95' in data
+    out = table(pick(di.run(name, data, None, 7), '-deidentified.csv'))
+    assert {r[out[0].index('Payer Name')] for r in out[1:]} == {w[2] for w in WINDOWS} | {'SAMPLE PLAN A'}
+
+
+# A month word beside a day or a year is a date, but a code or a plan number after one isn't (Oct 92134, June 3000
+# HMO), and nor is a code before may. Made up.
+MONTH_CODES = [('SAMPLE PLAN GRP OCT 92134', 'SAMPLE PLAN GRP OCT 92134'), ('JUNE 3000 HMO', 'JUNE 3000 HMO'),
+               ('SAMPLE PLAN 99213 MAY BE BILLED', 'SAMPLE PLAN 99213 MAY BE BILLED'),
+               ('SAMPLE PLAN EFF MAR 2026', 'SAMPLE PLAN EFF [date]'), ('SAMPLE PLAN EFF OCT 9 2026', 'SAMPLE PLAN EFF [date]')]
+
+
+def month_codes_file():
+    lines = ['Enc#,DOS,Payer Name,CPT,Pay Amt']
+    for n in range(4 * len(MONTH_CODES)):
+        lines.append('%d,03/%02d/2026,%s,99214,82.00' % (9400 + n, n % 28 + 1, MONTH_CODES[n % len(MONTH_CODES)][0]))
+    return 'report.csv', ('\n'.join(lines) + '\n').encode()
+
+
+def test_a_code_after_a_month_word_stays_and_a_month_beside_a_day_or_year_goes():
+    out = table(pick(di.run(*month_codes_file(), None, 7), '-deidentified.csv'))
+    assert {r[out[0].index('Payer Name')] for r in out[1:]} == {m[1] for m in MONTH_CODES}
 
 
 def bom_mid_file():
@@ -1694,13 +1767,14 @@ def test_a_visit_number_written_with_a_trailing_zero_gets_one_code():
 
 NEW_SHAPES = {'out-of-order': out_of_order_xlsx, 'hidden-first': hidden_first_xlsx, 'utf16': utf16_file,
               'repeated-header': repeated_header_file, 'shaped': shaped_file,
-              'hidden': hidden_file, 'bom-mid': bom_mid_file, 'resaved': resaved_xlsx}
+              'hidden': hidden_file, 'bom-mid': bom_mid_file, 'resaved': resaved_xlsx,
+              'hidden-between': hidden_between_file, 'windows-1252': windows_file, 'month-codes': month_codes_file}
 
 
 @pytest.mark.parametrize('case', list(NEW_SHAPES))
 def test_page_matches_script_on_files_written_another_way(browser, case):
     name, data = NEW_SHAPES[case]()
-    ov = {'Remark': 'keep'} if case == 'shaped' else {}
+    ov = {'Remark': 'keep'} if case in ('shaped', 'hidden-between') else {}
     py = di.run(name, data, ov, 42)
     ctx, page, log = open_page(browser, PAGE.as_uri())
     js = page.evaluate("""async ([name, b64, ov]) => {

@@ -53,10 +53,12 @@ DATE_IN_TEXT = re.compile(
     r'|\b[0-9]{1,2}(?:st|nd|rd|th)[- ]?' + MONTH_WORD + r'(?![a-z])|\b[0-9]{1,2}' + MONTH_WORD + r'[0-9]{2,4}\b'
     r'|\b' + MONTH_WORD + r'-[0-9]{1,2}\b'
     r'|\b[0-9]{1,2}[. ][0-9]{1,2}[. ](?:19|20)[0-9]{2}\b|\b(?:19|20)[0-9]{2}[. ][0-9]{1,2}[. ][0-9]{1,2}\b'
-    # a month word beside a number, whatever of / . , - or a space sits between (Mar/14/1962, 14.Mar.1962, Mar14,
-    # 14th of March, 2026 Mar), and three groups of digits joined by underscores (2026_03_14)
-    r'|(?<![a-z])' + MONTH_WORD + r'(?![a-z])[-/., ]{0,2}[0-9]'
-    r'|[0-9](?:st|nd|rd|th)?(?: of)?[-/., ]{0,2}' + MONTH_WORD + r'(?![a-z])'
+    # a month word beside a day or a year, whatever of / . , - or a space sits between (Mar/14/1962, 14.Mar.1962,
+    # Mar14, 14th of March, 2026 Mar), not beside a code (Oct 92134, 99213 may be billed), and three groups of digits
+    # joined by underscores (2026_03_14)
+    r'|(?<![a-z])' + MONTH_WORD + r'(?![a-z])[-/., ]{0,2}(?:(?:19|20)[0-9]{2}|(?:0?[1-9]|[12][0-9]|3[01])(?:st|nd|rd|th)?'
+    r'(?:[-/., ]{1,2}[0-9]{2}|[-/., ]{0,2}(?:19|20)[0-9]{2})?)(?![0-9])'
+    r'|(?<![-a-z0-9])(?:[0-9]{1,2}(?:st|nd|rd|th)?(?: of)?|(?:19|20)[0-9]{2})[-/., ]{0,2}' + MONTH_WORD + r'(?![a-z])'
     r'|(?<![0-9a-z])(?:[0-9]{1,2}_[0-9]{1,2}_(?:19|20)[0-9]{2}|(?:19|20)[0-9]{2}_[0-9]{1,2}_[0-9]{1,2})(?![0-9a-z])'
     r'|(?<![0-9.])(?:0?[1-9]|[12][0-9]|3[01])[-/.](?:0?[1-9]|[12][0-9]|3[01])[-/.](?:[0-9]{4}|[0-9]{2})(?![0-9]|\.[0-9])'   # 3.14.26, 3/14.2026
     r'|\b[0-9]{1,2}/[0-9]{1,2}\b', re.I)                              # and a month and day alone (3/14)
@@ -135,26 +137,44 @@ SELF_PAY_ONLY = re.compile(r'^[\W_]*(?:(?:self|selfpay|cash|private|patient|pt|p
 # (Pri<zero-width space>ya) can't hide it from the name checks, and any other kind of space reads as a space. Found by
 # Unicode category here, apart from the de-identifier's own list: control (but tab and line breaks), format,
 # private-use, unassigned and surrogate characters, plus the ignorable marks and fillers that sit in other categories.
-UNSEEN_MARKS = re.compile('[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u3164\ufe00-\ufe0f\uffa0]')
+# One between two words (Priya<zero-width space>Quorvel) would join them, so the name checks also read each cell with
+# every such character as a space, and fail on either reading.
+UNSEEN_MARKS = re.compile('[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u3164\ufe00-\ufe0f\uffa0\U000e0100-\U000e01ef]')
 
 
-def unseen_out(v):
+def unseen_out(v, gap=''):
+    """v with characters that show nothing taken out, or with gap, each one read as gap."""
     if v.isascii() and v.isprintable():
         return v
     out = []
-    for ch in UNSEEN_MARKS.sub('', v):
+    for ch in v:
         if ch in '\t\n\r':
             out.append(ch)
         elif ch.isspace():
             out.append(' ')
-        elif unicodedata.category(ch) not in ('Cc', 'Cf', 'Co', 'Cn', 'Cs'):
+        elif UNSEEN_MARKS.match(ch) or unicodedata.category(ch) in ('Cc', 'Cf', 'Co', 'Cn', 'Cs'):
+            out.append(gap)
+        else:
             out.append(ch)
     return ''.join(out)
 
 
+def unseen_cuts(v):
+    """The offsets in unseen_out(v) where it took characters that show nothing out."""
+    cuts, at = [], 0
+    for ch in v:
+        if ch in '\t\n\r' or ch.isspace() or not (UNSEEN_MARKS.match(ch) or unicodedata.category(ch) in ('Cc', 'Cf', 'Co', 'Cn', 'Cs')):
+            at += 1
+        elif not cuts or cuts[-1] != at:
+            cuts.append(at)
+    return tuple(cuts)
+
+
 def raw_rows(data):
     """The raw file's cells as the de-identifier's readers give them, but cleaned only by unseen_out, so a mistake in
-    its own cleaning can't hide the same thing from both. A file the readers can't read stops with UNREADABLE."""
+    its own cleaning can't hide the same thing from both. A cell that held characters that show nothing carries a
+    third part, its text with each of them read as a space, and a fourth, where they were taken out (unseen_cuts). A
+    file the readers can't read stops with UNREADABLE."""
     if data[:2] == b'PK':
         try:
             rows = di.read_xlsx(data)[0]
@@ -162,7 +182,38 @@ def raw_rows(data):
             raise di.Stopped(di.UNREADABLE) from None
     else:
         rows = di.read_csv(data)
-    return [[(unseen_out(v), d) for v, d in r] for r in rows]
+    out = []
+    for r in rows:
+        row = []
+        for v, d in r:
+            a, b = unseen_out(v), unseen_out(v, ' ')
+            row.append((a, d) if a == b else (a, d, b, unseen_cuts(v)))
+        out.append(row)
+    return out
+
+
+def both_ways(cell):
+    """A raw cell's text with characters that show nothing taken out, and, if it held any, read as spaces."""
+    return cell[0:3:2] if len(cell) > 2 else cell[:1]
+
+
+def cut_pieces(cell):
+    """For a raw cell that held characters that show nothing, each run of letters they were taken out of, cut at them
+    in every way (Zo<soft hyphen>r<soft hyphen>via gives Zo, Zor, Zorvia, r, rvia and via), so a name that reads
+    neither with all of them taken out nor with all of them read as spaces (De La<soft hyphen>Zo<soft hyphen>rvia) is
+    still read whole."""
+    if len(cell) < 4:
+        return set()
+    text, cuts, out, k = cell[0], cell[3], set(), 0
+    while k < len(text):
+        j = k
+        while j < len(text) and (text[j].isalpha() or unicodedata.category(text[j])[0] == 'M'):
+            j += 1
+        points = [k] + [p for p in cuts if k < p < j] + [j]
+        if len(points) > 2:
+            out |= {text[p:q] for n, p in enumerate(points) for q in points[n + 1:]}
+        k = max(j, k + 1)
+    return out
 
 
 def raw_table(name, data):
@@ -278,8 +329,10 @@ def leak_check(name, data, deid_csv, record=None, seed=None, visit_map=None):
     reprint = header_copy(rh)
     copies = sum(1 for r in every if reprint(r))
     every = [r for r in every if not reprint(r)]        # the header printed again on a later page is not a line
-    out = [[unseen_out(v) for v in r] for r in csv.reader(io.StringIO(deid_csv, newline=''))]
+    copy = list(csv.reader(io.StringIO(deid_csv, newline='')))
+    out = [[unseen_out(v) for v in r] for r in copy]
     oh, orows = out[0], out[1:]
+    spaced = [[unseen_out(v, ' ') for v in r] for r in copy[1:]]     # the copy with those characters read as spaces
 
     # A data line fills at least half of the columns that most lines fill, and two or more cells, and when nine in ten
     # such lines have a coded visit number or a date, it has one too. Check 12 asks a different question of the rest.
@@ -425,14 +478,15 @@ def leak_check(name, data, deid_csv, record=None, seed=None, visit_map=None):
     words = set()
     for i in name_cols:
         for r in body:
-            words |= {w for w in re.findall(r'[a-z]{3,}', r[i][0].lower())}
+            for t in both_ways(r[i]):
+                words |= {w for w in re.findall(r'[a-z]{3,}', t.lower())}
     kept_words = {w for v in kept_vals for w in re.findall(r'[a-z]{3,}', v)}
     words -= kept_words
     n = 0
     if words:
-        for o in orows:
-            for cell in o:
-                if any(w in words for w in re.findall(r'[a-z]{3,}', TOKENS.sub(' ', cell).lower())):
+        for o, sp in zip(orows, spaced):
+            for cell, other in zip(o, sp):
+                if any(w in words for t in {cell, other} for w in re.findall(r'[a-z]{3,}', TOKENS.sub(' ', t).lower())):
                     n += 1
     check('names: no word from a removed name column appears (%s words checked)' % format(len(words), ','), n)
 
@@ -455,11 +509,13 @@ def leak_check(name, data, deid_csv, record=None, seed=None, visit_map=None):
     person_cols = [i for i, h in enumerate(rh) if name_column(h) and h not in kept_same]
     people = set()                                      # (words, whether two joining words together count)
     for r in every:
-        ws = frozenset(w for i in person_cols for w in name_parts(r[i][0]))
+        texts = [t for i in person_cols for t in both_ways(r[i])]
+        cut = frozenset(w for i in person_cols for p in cut_pieces(r[i]) for w in name_tokens(p) if w not in joins)
+        ws = frozenset(w for t in texts for w in name_parts(t)) | cut
         if len(ws) >= 2:
             people.add((ws, True))
         else:                                           # too few counted words (Van Zorvia): all its words, but two
-            ws = frozenset(w for i in person_cols for w in name_tokens(r[i][0]))     # joining words never pair
+            ws = frozenset(w for t in texts for w in name_tokens(t)) | cut     # joining words never pair
             if len(ws) >= 2:
                 people.add((ws, False))
     people = list(people)
@@ -467,15 +523,42 @@ def leak_check(name, data, deid_csv, record=None, seed=None, visit_map=None):
     for k, (ws, _) in enumerate(people):
         for w in ws:
             owner.setdefault(w, set()).add(k)
+    # A word of the copy that no kept cell of the raw file holds, read with those characters as spaces, could be two
+    # words of a name that taking one out from between them ran together (PriyaQuorvel), even where a name column
+    # holds the same two words run together the same way.
+    raw_words = {t for i, h in enumerate(rh) if h in kept_same for r in body for t in name_tokens(both_ways(r[i])[-1])}
+
+    def run_together(t):
+        """Whether t is two or more words of one row's names run together, not joining words alone."""
+        spelled = [{} for _ in range(len(t) + 1)]      # spelled[p]: {row: a word that isn't a joining word spells t[:p]}
+        for p in range(len(t) - 1):
+            if p and not spelled[p]:
+                continue
+            for q in range(p + 2, len(t) + 1):
+                rows = owner.get(t[p:q])
+                if not rows:
+                    continue
+                plain = t[p:q] not in joins
+                for k in (rows if not p else rows & spelled[p].keys()):
+                    before = spelled[p].get(k, False)
+                    if p and q == len(t):
+                        if plain or before or people[k][1]:
+                            return True
+                    elif q < len(t):
+                        spelled[q][k] = spelled[q].get(k, False) or plain or before
+        return False
     n = 0
-    for o in orows:
-        for cell in o:
+    for o, sp in zip(orows, spaced):
+        for cell, other in zip(o, sp):
+            tokens = name_tokens(cell)
             seen = {}
-            for w in name_tokens(cell):
+            for w in tokens | (name_tokens(other) if other != cell else set()):
                 for k in owner.get(w, ()):
                     seen.setdefault(k, set()).add(w)
-            # two counted words of one row's names in one cell, not two joining words alone under the fallback
-            if any(len(ws) >= 2 and (people[k][1] or ws - joins) for k, ws in seen.items()):
+            # two counted words of one row's names in one cell, read either way, not two joining words alone under the
+            # fallback, or such words run together
+            if any(len(ws) >= 2 and (people[k][1] or ws - joins) for k, ws in seen.items()) or \
+                    any(run_together(t) for t in tokens if t not in raw_words):
                 n += 1
     check('names: no full name from a raw column of names appears anywhere in the copy (%s names checked)'
           % format(len(people), ','), n)
