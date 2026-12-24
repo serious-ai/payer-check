@@ -1075,3 +1075,114 @@ def test_a_number_saved_as_an_amount_in_a_dropped_column_is_caught_and_a_total_l
         csv.writer(buf, lineterminator='\r\n').writerows(planted)
         ok, out = dw.leak_check('report.csv', data, buf.getvalue())
         assert not ok and any('reappear' in l for l in failed(out)), (form, failed(out))
+
+
+# ---------- 835 remittance files (ERAs). Every name, number and payer is made up. ----------
+SAMPLE_835 = ROOT / 'sample-data' / 'deid' / 'sample-remit.835'
+REMIT_PEOPLE = re.compile(r'QUELL|VANTREE|TAVISHOLT|AMBREL|ORMSBEL|KESTRAVEN|MIRELLO|DUNSAPP|HOLLIVER|PRESKETT|'
+                          r'CORVANNE|LISTWICK|ZORVI|OSWIN|BRAMMEL|LISANDRA|TEOVAN|MAREN|CALLOWAY|JUNETTE|PERRIN|ODALYS', re.I)
+
+
+def remit_copy(data, name='remit.835'):
+    files = di.run(name, data, None, 7)
+    return next(v for k, v in files.items() if k.endswith('-deidentified.csv'))
+
+
+def test_a_clean_835_passes_every_check():
+    data = SAMPLE_835.read_bytes()
+    ok, lines = dw.leak_check(SAMPLE_835.name, data, remit_copy(data))
+    assert ok, failed(lines)
+    assert sum(1 for l in lines if l.startswith('PASS  remittance file:')) == 4
+    ok, lines = dw.leak_check(SAMPLE.name, SAMPLE.read_bytes(), copy_of(SAMPLE)[1])
+    assert 'PASS  remittance file: not an 835, so no segment checks' in lines
+
+
+def test_an_835_lands_in_the_inbox_and_releases_no_name(box):
+    box['gate'].write_text('armed\n')
+    f = drop(box, name='QUELLWRIGHT ZORVIA remit 05-15.edi', data=SAMPLE_835.read_bytes())
+    (res,) = dw.run_once(box, seed=3)
+    assert res[0] is True and not f.exists()
+    out = sorted(p.name for p in box['outbox'].iterdir())
+    assert len(out) == 3 and all('-remit-' in n and 'QUELL' not in n.upper() for n in out), out
+    released = ''.join(p.read_text() for p in box['outbox'].iterdir())
+    assert not REMIT_PEOPLE.search(released)
+    assert not any(v in released for v in ('SMPMB', 'SMPMRN', 'SMPGRP', 'SMPENC', 'SAMPLEEFT', '8005550134'))
+    assert len(list(box['keys'].iterdir())) == 1
+
+
+def test_two_835s_dropped_together_share_claim_codes(box):
+    box['gate'].write_text('armed\n')
+    drop(box, name='remit week 1.835', data=SAMPLE_835.read_bytes())
+    drop(box, name='remit week 2.835', data=SAMPLE_835.read_bytes())
+    done = dw.run_once(box, seed=3)
+    assert len(done) == 2 and all(ok for ok, _ in done)
+    reports = [p.read_text() for p in box['outbox'].iterdir() if p.name.endswith('-leak-check.txt')]
+    assert len(reports) == 2 and all('shared with 1 other file' in r for r in reports)
+
+
+def misread(monkeypatch, change):
+    """A de-identifier whose 835 reader has a bug: change gets each row as a dict by header and edits it. The leak
+    check reads the same table for checks 1 to 12, so only its own read of the raw segments can catch it."""
+    real = di.read_835
+
+    def buggy(text):
+        rows = real(text)
+        head = [c[0] for c in rows[0]]
+        body = [dict(zip(head, (c[0] for c in r))) for r in rows[1:]]
+        body = [r for r in (change(r, k) for k, r in enumerate(body)) if r is not None]
+        return [rows[0]] + [[(r[h], None) for h in head] for r in body]
+    monkeypatch.setattr(di, 'read_835', buggy)
+
+
+def test_an_835_reader_that_puts_the_patient_in_a_kept_column_is_caught(monkeypatch):
+    data = SAMPLE_835.read_bytes()
+    misread(monkeypatch, lambda r, k: dict(r, **{'Rendering Provider': r['Patient Name']}))
+    ok, lines = dw.leak_check(SAMPLE_835.name, data, remit_copy(data))
+    assert not ok and any('remittance file: no name word' in l for l in failed(lines)), failed(lines)
+    assert not any(l.split('  ')[1].startswith('names:') for l in failed(lines))    # checks 1 to 12 miss it
+
+
+def test_an_835_reader_that_puts_a_reference_number_in_a_kept_column_is_caught(monkeypatch):
+    data = SAMPLE_835.read_bytes()
+    assert b'REF*1L*SMPGRP0009~' in data                # a group number, short enough that the scrub keeps it
+    misread(monkeypatch, lambda r, k: dict(r, Modifiers='SMPGRP0009') if k == 3 else r)
+    copy = remit_copy(data)
+    assert 'SMPGRP0009' in copy
+    ok, lines = dw.leak_check(SAMPLE_835.name, data, copy)
+    assert not ok and failed(lines) == [l for l in failed(lines) if 'no claim, member, check or reference number' in l] != []
+
+
+def test_an_835_reader_that_drops_a_line_is_caught(monkeypatch):
+    data = SAMPLE_835.read_bytes()
+    misread(monkeypatch, lambda r, k: None if k == 5 else r)
+    ok, lines = dw.leak_check(SAMPLE_835.name, data, remit_copy(data))
+    assert not ok and failed(lines) == [l for l in failed(lines) if 'one copy row per service line' in l] != []
+
+
+def test_a_patient_name_planted_beside_a_payer_in_an_835_copy_is_caught():
+    data = SAMPLE_835.read_bytes()
+    rows = list(csv.reader(io.StringIO(remit_copy(data), newline='')))
+    rows[2][rows[0].index('Payer Name')] += ' VANTREE'
+    buf = io.StringIO()
+    csv.writer(buf, lineterminator='\r\n').writerows(rows)
+    ok, lines = dw.leak_check(SAMPLE_835.name, data, buf.getvalue())
+    assert not ok and any('remittance file: no name word' in l for l in failed(lines))
+
+
+def test_a_patient_who_shares_a_word_with_the_payer_still_passes():
+    """A surname that is also a payer word (as Molina is) stays in the payer cell, and blocks nothing. Made up."""
+    text = SAMPLE_835.read_text(encoding='utf-8').replace('N1*PR*SAMPLE PLAN A', 'N1*PR*KESTRAVEN HEALTH PLAN')
+    data = text.encode()
+    copy = remit_copy(data)
+    assert 'KESTRAVEN HEALTH PLAN' in copy
+    ok, lines = dw.leak_check(SAMPLE_835.name, data, copy)
+    assert ok, failed(lines)
+
+
+def test_a_damaged_835_is_blocked_with_its_own_message(box):
+    box['gate'].write_text('armed\n')
+    drop(box, name='remit.835', data=b'ISA*00*  *00 QUELLWRIGHT')
+    (res,) = dw.run_once(box, seed=3)
+    assert res[0] is False
+    text = next(box['outbox'].iterdir()).read_text()
+    assert 'QUELLWRIGHT' not in text and 'starts like an 835 remittance file' in text

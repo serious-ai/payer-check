@@ -1845,3 +1845,141 @@ def test_page_stops_on_a_damaged_or_wide_file_like_the_script(browser, case):
                         [name, base64.b64encode(data).decode()])
     ctx.close()
     assert msg == str(e.value)
+
+
+# ---------- 835 remittance files (ERAs). Every name, number and payer is made up. ----------
+SAMPLE_835 = SAMPLE / 'sample-remit.835'
+REMIT_PEOPLE = re.compile(r'QUELL|VANTREE|TAVISHOLT|AMBREL|ORMSBEL|KESTRAVEN|MIRELLO|DUNSAPP|HOLLIVER|PRESKETT|'
+                          r'CORVANNE|LISTWICK|ZORVI|OSWIN|BRAMMEL|LISANDRA|TEOVAN|MAREN|CALLOWAY|JUNETTE|PERRIN|ODALYS', re.I)
+REMIT_NEVER = ['SMPMB', 'SMPGRP', 'SMPMRN', 'SMPLN', 'SMPENC', 'SAMPLEEFT', '8005550134', '7712093411', '8801234556',
+               'SAMPLE PLAZA', 'SAMPLE AVENUE', '93065', 'SMPPLB', '1999999984', '99110770']
+
+
+def remit(segments, el='*', cm=':', term='~\n', pad=True):
+    """A small made-up 835 from segments written with * and :, in whatever separators are asked for."""
+    isa = ('ISA*00*          *00*          *ZZ*SAMPLESENDER   *ZZ*SAMPLEGRP      *260101*1200*^*00501*000000001*0*T*:'
+           if pad else 'ISA*00**00**ZZ*S*ZZ*R*260101*1200*^*00501*1*0*T*:')
+    out = [isa] + ['ST*835*0001', 'BPR*I*100*C*ACH************20260210', 'TRN*1*SAMPLETRN771*1', 'N1*PR*SAMPLE PLAN Q'] + \
+        segments + ['SE*9*0001', 'IEA*1*000000001']
+    return term.join(x.replace('*', el).replace(':', cm) for x in out).encode() + term.encode()
+
+
+ONE_CLAIM = ['CLP*SMPENC40817*1*300*180*20*12*991100034455*11*1', 'CAS*OA*23*15',
+             'NM1*QC*1*VANTREE*OSWIN*T***MI*SMPMB120934', 'NM1*IL*1*VANTREE*BRAMMEL****MI*SMPMB120900',
+             'NM1*74*1*VANTRE*OSWIN', 'NM1*82*1*PROVIDER ONE*SAMPLE****XX*1999999992', 'MOA***MA01*N4',
+             'REF*EA*SMPMRN43321', 'DTM*050*20260115', 'DTM*232*20260110',
+             'SVC*HC:99214:25*200*120**1', 'DTM*472*20260110', 'CAS*CO*45*60', 'CAS*PR*3*20', 'AMT*B6*140', 'LQ*HE*N130',
+             'SVC*HC:81002*100*60**1*HC:81003', 'DTM*472*20260111', 'CAS*CO*45*30*1*97*10', 'AMT*B6*60',
+             'CLP*SMPENC40818*4*90*0*0*12*991100034456*11*1', 'CAS*CO*29*90', 'NM1*QC*1*TAVISHOLT*MAREN', 'DTM*232*20260105']
+
+
+def test_an_835_becomes_one_line_per_service_line():
+    f = di.run('QUELLWRIGHT ZORVIA remit.835', SAMPLE_835.read_bytes(), None, 7)
+    assert list(f) == ['remit-deidentified.csv', 'remit-deid-record.txt', 'remit-visit-code-key.csv']
+    copy, rec, key = pick(f, '-deidentified.csv'), pick(f, '-deid-record.txt'), pick(f, '-visit-code-key.csv')
+    out = table(copy)
+    raw = SAMPLE_835.read_text(encoding='utf-8')
+    assert len(out) - 1 == raw.count('\nSVC*') + 1                  # one claim has no service line
+    for h in ('Patient Name', 'Insured Name', 'Corrected Name', 'Received Date', 'Check Date'):
+        assert h not in out[0] and '- %s: dropped' % h in rec
+    for h in ('Claim #', 'Member ID', 'Insured ID', 'Payer Claim #', 'Check #'):
+        assert '- %s: replaced with random codes' % h in rec
+        assert all(re.fullmatch(r'[A-Z][0-9]{4}', r[out[0].index(h)]) for r in out[1:] if r[out[0].index(h)])
+    assert {r[out[0].index('DOS')] for r in out[1:]} == {'2026'} and 'Days from DOS to Check Date' in out[0]
+    assert not REMIT_PEOPLE.search(copy + rec) and not any(v in copy + rec for v in REMIT_NEVER)
+    assert 'Input: an X12 835 remittance file (an ERA)' in rec and 'Rows: 32, one per service line.' in rec
+    assert '16-17. Biometric identifiers and photos: none in a remittance file.' in rec
+    assert 'Claim #,SMPENC52013,' in key and 'SMPMB' in key        # the key holds what the codes replaced
+
+
+def test_an_835_keeps_codes_and_amounts_and_puts_claim_adjustments_on_the_first_line():
+    f = di.run('remit.835', remit(ONE_CLAIM), None, 7)
+    out = table(pick(f, '-deidentified.csv'))
+    rows = [dict(zip(out[0], r)) for r in out[1:]]
+    first = next(r for r in rows if r['CPT'] == '99214')
+    second = next(r for r in rows if r['CPT'] == '81002')
+    denied = next(r for r in rows if r['Claim Status'] == '4')
+    assert (first['Modifiers'], first['Billed Amt'], first['Pay Amt'], first['Alwd Amt'], first['Pat Amt']) == \
+        ('25', '200', '120', '140', '20.00')
+    assert (first['Adj Reason Cd 1'], first['Adj Amt 1'], first['Adj Reason Cd 2'], first['Adj Amt 2']) == \
+        ('CO-45', '60', 'PR-3', '20')
+    assert (first['Remark Cds'], first['Claim Remark Cds'], first['Claim Adj Reason Cds'], first['Claim Adj Amt']) == \
+        ('N130', 'MA01 N4', 'OA-23', '15.00')
+    assert (second['Submitted Code'], second['Adj Reason Cd 2'], second['Claim Adj Amt']) == ('81003', 'CO-97', '')
+    assert first['Claim #'] == second['Claim #'] and first['Member ID'] == second['Member ID'] != ''
+    assert first['Rendering Provider'] == 'PROVIDER ONE, SAMPLE' and first['Payer Name'] == 'SAMPLE PLAN Q'
+    assert (first['Days from DOS to Check Date'], second['Days from DOS to Check Date']) == ('31', '30')
+    assert (denied['Billed Amt'], denied['Pay Amt'], denied['CPT'], denied['Claim Adj Reason Cds'], denied['Claim Adj Amt'],
+            denied['Days from DOS to Check Date']) == ('90', '0', '', 'CO-29', '90.00', '36')
+
+
+@pytest.mark.parametrize('el,cm,term,pad', [('|', '>', '\n', True), ('*', ':', '~', False), ('!', '\\', '\r\n', False),
+                                            ('\x1d', '\x1f', '\x1c', True)])
+def test_an_835_written_with_other_separators_reads_the_same(el, cm, term, pad):
+    want = di.run('remit.835', remit(ONE_CLAIM), None, 7)
+    assert di.run('remit.835', remit(ONE_CLAIM, el, cm, term, pad), None, 7) == want
+
+
+@pytest.mark.parametrize('text', ['ISA*00*  *00', 'ISA*00*          *00*          *ZZ*SAMPLESENDER   *ZZ*R*2601',
+                                  'ISA*00*0*0*0*0*0*0*0*0*0*0*0*0*0*0*0*A~ST*835', 'ISA*00*0*0*0*0*0*0*0*0*0*0*0*0*0*0*:*'])
+def test_a_damaged_835_stops_with_its_own_message(text):
+    with pytest.raises(di.Stopped) as e:
+        di.run('remit.835', text.encode(), None, 7)
+    assert str(e.value) == di.X12_UNREADABLE and di.stop_text(e.value) == di.X12_UNREADABLE
+
+
+def test_a_csv_whose_first_cell_starts_with_isa_is_still_a_csv():
+    lines = ['ISA,Payer Name,DOS,CPT,Pay Amt'] + ['%d,SAMPLE PLAN A,03/%02d/2026,99214,82.00' % (4410 + n, n + 1) for n in range(6)]
+    f = di.run('report.csv', ('\n'.join(lines) + '\n').encode(), None, 7)
+    assert 'Input: a CSV file.' in pick(f, '-deid-record.txt')
+
+
+def test_an_835_with_no_claims_gives_a_copy_with_no_rows():
+    f = di.run('remit.835', remit([]), None, 7)
+    assert len(table(pick(f, '-deidentified.csv'))) == 1 and 'Rows: 0, one per service line.' in pick(f, '-deid-record.txt')
+
+
+def test_an_835_saved_as_windows_1252_reads_its_accented_names():
+    data = remit(ONE_CLAIM).decode().replace('VANTREE', 'VANTRÉÑA').encode('cp1252')
+    f = di.run('remit.835', data, None, 7)
+    assert 'VANTR' not in ''.join(f.values()).replace(pick(f, '-visit-code-key.csv'), '')
+
+
+def test_the_page_takes_an_835():
+    src = PAGE.read_text()
+    accept = re.search(r'id="report-file" type="file" accept="([^"]+)"', src).group(1).split(',')
+    assert {'.835', '.edi', '.era', '.x12', '.rmt', '.txt'} <= set(accept)
+
+
+REMIT_SHAPES = {'835-sample': lambda: (SAMPLE_835.name, SAMPLE_835.read_bytes()),
+                '835-small': lambda: ('remit.835', remit(ONE_CLAIM)),
+                '835-pipes': lambda: ('remit.edi', remit(ONE_CLAIM, '|', '>', '\n', False)),
+                '835-controls': lambda: ('remit.era', remit(ONE_CLAIM, '\x1d', '\x1f', '\x1c')),
+                '835-empty': lambda: ('remit.x12', remit([])),
+                '835-windows-1252': lambda: ('remit.rmt', remit(ONE_CLAIM).decode().replace('VANTREE', 'VANTRÉÑA').encode('cp1252')),
+                '835-payer-sample': lambda: ('remit.835', (ROOT / 'sample-data' / '835' / 'sample-a-2026-05-08.835').read_bytes())}
+
+
+@pytest.mark.parametrize('case', list(REMIT_SHAPES))
+def test_page_matches_script_on_835_files(browser, case):
+    name, data = REMIT_SHAPES[case]()
+    py = di.run(name, data, {}, 42)
+    ctx, page, log = open_page(browser, PAGE.as_uri())
+    js = page.evaluate("""async ([name, b64]) => {
+        const u8 = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+        return (await window.deidentify.run(name, u8, {}, 42)).files; }""", [name, base64.b64encode(data).decode()])
+    ctx.close()
+    assert js == py
+
+
+def test_page_stops_on_a_damaged_835_like_the_script(browser):
+    data = b'ISA*00*  *00'
+    with pytest.raises(di.Stopped) as e:
+        di.run('remit.835', data, None, 42)
+    ctx, page, log = open_page(browser, PAGE.as_uri())
+    msg = page.evaluate("""async ([b64]) => {
+        const u8 = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+        try { await window.deidentify.run('remit.835', u8, {}, 42); return 'ran'; } catch (e) { return e.message; } }""",
+                        [base64.b64encode(data).decode()])
+    ctx.close()
+    assert msg == str(e.value) == di.X12_UNREADABLE

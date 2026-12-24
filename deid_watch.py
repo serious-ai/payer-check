@@ -35,10 +35,10 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import deidentify as di  # noqa: E402
 
-WATCH_VERSION = '0.4.2'
+WATCH_VERSION = '0.4.3'
 SETTLE_SECONDS = 20                 # a file must sit unchanged this long (a download still in progress is skipped)
 PARTIAL = re.compile(r'\.(crdownload|download|part|partial|tmp)$|^~\$|^\.', re.I)
-OK_EXT = re.compile(r'\.(csv|xlsx|txt)$', re.I)
+OK_EXT = re.compile(r'\.(csv|xlsx|txt|835|edi|era|x12|rmt)$', re.I)
 
 # ---------- the independent leak check ----------
 # Written separately from deidentify.py's own rules on purpose: it doesn't ask how a column was classified, it
@@ -183,6 +183,8 @@ def raw_rows(data):
             rows = di.read_xlsx(data)[0]
         except Exception:
             raise di.Stopped(di.UNREADABLE) from None
+    elif is_835(data):
+        rows = di.read_835(di.decode_text(data))
     else:
         rows = di.read_csv(data)
     out = []
@@ -193,6 +195,97 @@ def raw_rows(data):
             row.append((a, d) if a == b else (a, d, b, unseen_cuts(v)))
         out.append(row)
     return out
+
+
+# ---------- 835 remittance files ----------
+# The copy of an 835 is made from the de-identifier's own table of it (read_835), and checks 1 to 12 read that table
+# too. Check 13 reads the raw segments again, written apart from that reader, for what names or numbers a patient or
+# a claim, so a reader mistake that put one in a kept column is caught here. The rendering provider, payers and the
+# payee may be named in the copy, and so may the codes and amounts the copy keeps, so words and values found there
+# are not counted.
+REMIT_START = re.compile(r'[ \t\r\n]*ISA(?P<el>[^A-Za-z0-9 \t\r\n])[0-9][0-9](?P=el)')
+NAMED_OK = {'82', 'PR', 'TT', 'PE'}     # NM1 entity codes the copy may name: the rendering provider, payers, the payee
+KEPT_SEGS = {'SVC', 'CAS', 'AMT', 'QTY', 'LQ', 'MOA', 'MIA'}      # segments whose values the copy may keep
+
+
+def remit_text(data):
+    """The text of a file, decoded apart from the de-identifier: UTF-16 with its byte order mark, else UTF-8, else
+    Latin-1, which reads every byte. Only the punctuation in bytes 0x80 to 0x9F can read otherwise there."""
+    if data[:2] in (b'\xff\xfe', b'\xfe\xff'):
+        return data.decode('utf-16', errors='replace')
+    try:
+        return data.decode('utf-8-sig')
+    except UnicodeDecodeError:
+        return data.decode('latin-1')
+
+
+def is_835(data):
+    return data[:2] != b'PK' and bool(REMIT_START.match(remit_text(data)))
+
+
+def remit_tokens(text, keep_order=False):
+    """The letter and number runs of a cell, lowercased, with the de-identifier's [name]-style marks taken out."""
+    toks = re.findall(r'[^\W_]+', unicodedata.normalize('NFC', TOKENS.sub(' ', text)).lower())
+    return toks if keep_order else set(toks)
+
+
+def remit_secrets(data):
+    """From an 835's raw segments: the name words of every person NM1 that isn't the rendering provider, a payer or
+    the payee (words), each such person's words (people), claim, member, check, bank account and reference numbers
+    (ids, and long_ids for those of more than one word), and the rows the copy should have. A value the raw file also
+    holds where the copy may keep it is left out of each."""
+    t = remit_text(data).lstrip(' \t\r\n')
+    el = t[3]
+    parts = t.split(el, 16)                             # the ISA's sixteenth element starts the seventeenth part
+    if len(parts) < 17 or len(parts[16]) < 2:
+        raise di.Stopped(di.X12_UNREADABLE)
+    cm, term = parts[16][0], parts[16][1]
+    segs = [[e.split(cm) for e in x.strip(' \t\r\n').split(el)] for x in t.split(term) if x.strip(' \t\r\n')]
+
+    def val(seg, i):
+        return seg[i] if i < len(seg) else []
+
+    def readings(v):
+        return {unseen_out(v).strip(), unseen_out(v, ' ').strip()} - {''}
+    people, ids, kept_words, kept_vals = [], set(), set(), set()
+    rows, lines = 0, None                               # lines: service lines in the open claim, None outside one
+    for seg in segs:
+        sid = ''.join(val(seg, 0)).strip()
+        if sid in ('CLP', 'LX', 'PLB', 'ST', 'SE', 'GS', 'GE', 'ISA', 'IEA'):
+            rows += lines == 0                          # the claim before had no service line: it is one row
+            lines = 0 if sid == 'CLP' else None
+        if sid == 'SVC' and lines is not None:
+            lines += 1
+            rows += 1
+        if sid == 'NM1':
+            names = {w for i in (3, 4, 5, 7) for c in val(seg, i) for v in readings(c)
+                     for w in re.findall(r'[^\W\d_]+', unicodedata.normalize('NFC', v).lower())}
+            if ''.join(val(seg, 1)).strip() in NAMED_OK:
+                kept_words |= names
+            else:
+                people.append(frozenset(names))
+                ids |= {v for c in val(seg, 9) for v in readings(c)}
+        elif sid == 'N1':
+            kept_words |= {w for c in val(seg, 2) for v in readings(c) for w in remit_tokens(v)}
+        elif sid in KEPT_SEGS or sid == 'CLP':
+            for i, e in enumerate(seg[1:], 1):
+                if sid == 'CLP' and i in (1, 7):
+                    ids |= {v for c in e for v in readings(c)}
+                else:
+                    kept_vals |= {v.lower() for c in e for v in readings(c)}
+        elif sid in ('REF', 'TRN'):
+            ids |= {v for c in val(seg, 2) for v in readings(c)}
+        elif sid == 'BPR':
+            ids |= {v for i in (7, 9, 13, 15) for c in val(seg, i) for v in readings(c)}
+    rows += lines == 0
+    kept_words |= {w for v in kept_vals for w in remit_tokens(v)}
+    ids = {v.lower() for v in ids if len(v) >= 3 and not re.fullmatch(r'-?[0-9]{1,4}', v)} - kept_vals
+    words = set().union(*people) - kept_words if people else set()
+    split = {v for v in ids if len(remit_tokens(v)) != 1}
+    # A word that isn't kept fails on its own (words), so a full name only needs looking for among the kept ones
+    return {'words': words, 'people': [ws & kept_words for ws in people if len(ws & kept_words) >= 2], 'rows': rows,
+            'ids': {next(iter(remit_tokens(v))) for v in ids - split},
+            'long_ids': {' '.join(remit_tokens(v, keep_order=True)) for v in split if remit_tokens(v)}}
 
 
 MOST_CUTS = 32     # a raw cell with characters that show nothing in more places than this fails: no export holds that many
@@ -263,21 +356,21 @@ def cut_pieces(cell):
 
 
 def raw_table(name, data):
-    return table_of(raw_rows(data))
+    return table_of(raw_rows(data), 0 if is_835(data) else None)
 
 
 def wide_lines(data):
     """How many CSV lines under the header row have a filled cell past the header row's last cell. A CSV cell has
     no column letter, so a comma left unquoted shifts the rest of its line under the wrong headers."""
-    if data[:2] == b'PK':
+    if data[:2] == b'PK' or is_835(data):
         return 0
     rows = raw_rows(data)
     h = di.find_header(rows)
     return sum(1 for r in rows[h + 1:] if any(not di.is_blank(c) for c in r[len(rows[h]):]))
 
 
-def table_of(rows):
-    h = di.find_header(rows)
+def table_of(rows, h=None):
+    h = di.find_header(rows) if h is None else h
     width = max(len(r) for r in rows)
     headers, seen = [], {}
     for i in range(width):
@@ -372,9 +465,10 @@ def leak_check(name, data, deid_csv, record=None, seed=None, visit_map=None):
     n = header_faults(rh, every)
     if n:                                               # stop before any header is quoted in the report
         return False, ['FAIL (%d)  headers: the raw header row reads as a line of data, so nothing else was checked' % n]
+    remit = is_835(data)
     reprint = header_copy(rh)
-    copies = sum(1 for r in every if reprint(r))
-    every = [r for r in every if not reprint(r)]        # the header printed again on a later page is not a line
+    copies = 0 if remit else sum(1 for r in every if reprint(r))
+    every = every if remit else [r for r in every if not reprint(r)]   # the header printed again later is not a line
     copy = list(csv.reader(io.StringIO(deid_csv, newline='')))
     out = [[unseen_out(v) for v in r] for r in copy]
     oh, orows = out[0], out[1:]
@@ -400,6 +494,8 @@ def leak_check(name, data, deid_csv, record=None, seed=None, visit_map=None):
     lines = [r for r in every if is_data(r)]
     if lines and (coded or dated) and 10 * sum(1 for r in lines if visit_or_date(r)) >= 9 * len(lines):
         lines = [r for r in lines if visit_or_date(r)]       # nearly every line has one, so a line without is a footer
+    if remit:
+        lines = every                                        # every line read from an 835 is a service line
     in_lines = {id(x) for x in lines}                        # by identity, in one pass rather than one per line
     footers = [r for r in every if id(r) not in in_lines]
     body = lines
@@ -673,6 +769,43 @@ def leak_check(name, data, deid_csv, record=None, seed=None, visit_map=None):
         or 2 * sum(1 for i in busy if has(r[i])) >= len(busy)))
     check('left out: no line left out as a total or footer holds a date and an amount or fills most columns', n)
 
+    # 13. an 835's raw segments, read again apart from the de-identifier's reader (remit_secrets): no name word of a
+    # patient or insured, no two words of one such name in one cell, no claim, member, check or reference number, and
+    # one copy row per service line, or per claim with none
+    if remit:
+        sec = remit_secrets(data)
+        owner, first = {}, {}                          # by word: the people it names; by first word: long numbers
+        for p, ws in enumerate(sec['people']):
+            for w in ws:
+                owner.setdefault(w, []).append(p)
+        for x in sec['long_ids']:
+            first.setdefault(x.split(' ')[0], []).append(' %s ' % x)
+        n = m = k = 0
+        for o, sp in zip(orows, spaced):
+            for cell, other in zip(o, sp):
+                toks = remit_tokens(cell) | remit_tokens(other)
+                if toks & sec['words']:
+                    n += 1
+                seen = {}
+                for w in toks:
+                    for p in owner.get(w, ()):
+                        seen[p] = seen.get(p, 0) + 1
+                if any(c >= 2 for c in seen.values()):
+                    m += 1
+                joined = ' %s ' % ' '.join(remit_tokens(cell, keep_order=True))
+                if toks & sec['ids'] or any(x in joined for w in toks for x in first.get(w, ())):
+                    k += 1
+        check('remittance file: no name word of a patient or insured from its NM1 segments appears (%s words checked)'
+              % format(len(sec['words']), ','), n)
+        check('remittance file: no two words of one patient\'s or insured\'s name share a cell (%s names whose words '
+              'the copy may hold elsewhere checked)' % format(len(sec['people']), ','), m)
+        check('remittance file: no claim, member, check or reference number from its segments appears (%s checked)'
+              % format(len(sec['ids']) + len(sec['long_ids']), ','), k)
+        check('remittance file: one copy row per service line, or per claim with none (raw %d, copy %d)'
+              % (sec['rows'], len(orows)), abs(sec['rows'] - len(orows)))
+    else:
+        check('remittance file: not an 835, so no segment checks', 0)
+
     if record is not None:
         # 10. the copy and the record are the same whatever the raw file is called
         neutral = di.run('export.xlsx' if data[:2] == b'PK' else 'export.csv', data, None, seed, visit_map)
@@ -742,7 +875,7 @@ def atomic_write(path, text):
 
 def process(p, f, seed=None, visit_map=None, linked=0):
     data = f.read_bytes()
-    stem = re.sub(r'\.(csv|xlsx|txt)$', '', f.name, flags=re.I)
+    stem = re.sub(r'\.(csv|xlsx|txt|835|edi|era|x12|rmt)$', '', f.name, flags=re.I)
     run_id = datetime.now().strftime('%Y%m%d-%H%M%S')
     base, n = 'deid-%s-%s' % (run_id, safe_label(stem)), 1
     while any((d / (base + suffix)).exists() for d, suffix in ((p['keys'], '-visit-code-key.csv'),
@@ -820,7 +953,7 @@ def run_once(p, seed=None, settle=SETTLE_SECONDS):
         if not f.is_file() or PARTIAL.search(f.name):
             continue
         if not OK_EXT.search(f.name):
-            log(p, 'SKIPPED a file that is not .csv, .xlsx or .txt')
+            log(p, 'SKIPPED a file that is not .csv, .xlsx, .txt or an 835 (.835, .edi, .era, .x12, .rmt)')
             continue
         if time.time() - f.stat().st_mtime < settle:
             continue                                    # still downloading; launchd runs again
