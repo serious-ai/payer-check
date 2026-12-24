@@ -33,8 +33,9 @@ header, then checked by its contents:
     like a code (CO-16, N290, MA130) is removed, and bare numbers go too in a cell that had other words. A column it
     doesn't otherwise recognize stays when every filled cell
     is yes, no, y, n, true, false, open or closed (Still open?), or when every filled cell is a few status words with no
-    digit from a fixed list, with at least one word that isn't on the US Census name lists (Open Balance, Not in Ins
-    Aging, Partially Paid), or a fixed phrase (On Hold, Past Due, N/A, Zero Balance). A yes or no beside them drops it. Any other column the header rules keep drops as free text too
+    digit from two fixed lists, with at least one from the stand-alone list, whose words are on none of the US Census
+    name lists (Open Balance, Not in Ins Aging, Partially Paid), or a fixed phrase (On Hold, Past Due, N/A, Zero
+    Balance). A cell that is only yes, no, y, n, true or false drops it. Any other column the header rules keep drops as free text too
     when at least half its cells read as typed in lowercase (and, in a payer or provider column, most cells differ),
     or from 20 rows when most of its cells differ and average over 25 characters.
   - Amounts, codes, payer and provider names are kept. Any dates, phone numbers, emails or long numbers typed inside
