@@ -21,12 +21,17 @@ import deid_watch as dw  # noqa: E402
 SAMPLE = ROOT / 'sample-data' / 'deid' / 'sample-cpt-payment-report.csv'
 
 
+def no_scrub(cell, *args, **kwargs):
+    """A scrub with a bug: it hands the cell back as it was read, with where characters that show nothing came out."""
+    return cell[0], (cell[2] if len(cell) > 2 else ())
+
+
 def copy_of(path, overrides=None, broken=False, monkeypatch=None):
     """broken=True stands in for a de-identifier with a bug: it keeps the column as asked AND skips its own
     inline scrub, so the raw values really do land in the copy. The leak check must catch that on its own."""
     data = path.read_bytes()
     if broken:
-        monkeypatch.setattr(di, 'scrub', lambda cell, *args, **kwargs: cell[0])
+        monkeypatch.setattr(di, 'scrub', no_scrub)
     files = di.run(path.name, data, overrides, 7)
     return data, next(v for k, v in files.items() if k.endswith('-deidentified.csv'))
 
@@ -131,7 +136,7 @@ def test_a_passing_file_releases_only_the_copy(box):
 def test_a_failing_file_releases_nothing(box, monkeypatch):
     box['gate'].write_text('Readiness Notice sent 2026-11-30\n')
     real = di.run
-    monkeypatch.setattr(dw.di, 'scrub', lambda cell, *args, **kwargs: cell[0])
+    monkeypatch.setattr(dw.di, 'scrub', no_scrub)
     monkeypatch.setattr(dw.di, 'run', lambda n, d, o=None, s=None, v=None: real(n, d, {'Enc#': 'keep'}, s, v))
     f = drop(box)
     (res,) = dw.run_once(box, seed=3)
@@ -207,7 +212,7 @@ def test_a_messy_nextgen_report_passes_and_releases_no_name(box):
 
 def test_a_name_left_in_a_self_pay_payer_cell_is_caught(monkeypatch):
     data = nextgen_messy()
-    monkeypatch.setattr(di, 'self_pay', lambda text, counts: text)
+    monkeypatch.setattr(di, 'self_pay', lambda text, counts, also=(): text)
     deid = next(v for k, v in di.run('x.csv', data, None, 7).items() if k.endswith('-deidentified.csv'))
     ok, lines = dw.leak_check('x.csv', data, deid)
     assert not ok and any('self-pay' in l for l in failed(lines)), failed(lines)
@@ -216,7 +221,7 @@ def test_a_name_left_in_a_self_pay_payer_cell_is_caught(monkeypatch):
 def test_a_person_header_beside_a_payer_word_is_caught(monkeypatch):
     data = b'Enc#,Insurance Guarantor,Pay Amt\n' + b''.join(b'%d,SAMPLE GUARANTOR %d,10.00\n' % (100 + n, n) for n in range(25))
     deid = next(v for k, v in di.run('x.csv', data, {'Insurance Guarantor': 'keep'}, 7).items() if k.endswith('-deidentified.csv'))
-    monkeypatch.setattr(di, 'scrub', lambda cell, *args, **kwargs: cell[0])
+    monkeypatch.setattr(di, 'scrub', no_scrub)
     ok, lines = dw.leak_check('x.csv', data, deid)
     assert not ok and any('headers' in l for l in failed(lines)), failed(lines)
 
@@ -352,7 +357,7 @@ def test_a_name_from_any_row_anywhere_in_the_copy_is_caught(monkeypatch):
     sys.path.insert(0, str(ROOT / 'tests'))
     import test_deidentify as T
     name, data = T.across_file()
-    monkeypatch.setattr(di, 'scrub', lambda cell, *args, **kwargs: cell[0])
+    monkeypatch.setattr(di, 'scrub', no_scrub)
     monkeypatch.setattr(di, 'full_names', lambda text, pairs, counts: text, raising=False)
     deid = next(v for k, v in di.run(name, data, None, 7).items() if k.endswith('-deidentified.csv'))
     ok, lines = dw.leak_check(name, data, deid)
@@ -362,7 +367,7 @@ def test_a_name_from_any_row_anywhere_in_the_copy_is_caught(monkeypatch):
 def test_a_street_address_in_the_copy_is_caught(monkeypatch):
     data = b'Enc#,Payer Name,DOS,Pay Amt\n' + b''.join(b'%d,SAMPLE PLAN A 1234 Elm Street,01/%02d/2026,10.00\n' % (100 + n, n + 1)
                                                        for n in range(25))
-    monkeypatch.setattr(di, 'scrub', lambda cell, *args, **kwargs: cell[0])
+    monkeypatch.setattr(di, 'scrub', no_scrub)
     deid = next(v for k, v in di.run('x.csv', data, None, 7).items() if k.endswith('-deidentified.csv'))
     ok, lines = dw.leak_check('x.csv', data, deid)
     assert not ok and any('street address' in l for l in failed(lines)), failed(lines)
@@ -380,7 +385,7 @@ def test_the_restore_key_never_reaches_the_outbox(box, monkeypatch):
         assert 'key' not in p.name, p.name
         text = p.read_text()
         assert 'original value' not in text and not any(orig in text for _, orig, _ in pairs if len(orig) >= 5), p.name
-    monkeypatch.setattr(dw.di, 'scrub', lambda cell, *args, **kwargs: cell[0])
+    monkeypatch.setattr(dw.di, 'scrub', no_scrub)
     real = di.run
     monkeypatch.setattr(dw.di, 'run', lambda n, d, o=None, s=None, v=None: real(n, d, {'Enc#': 'keep'}, s, v))
     drop(box, name='b cpt payment report.csv')
@@ -398,7 +403,7 @@ def test_split_name_columns_are_checked_across_the_copy(monkeypatch):
     sys.path.insert(0, str(ROOT / 'tests'))
     import test_deidentify as T
     name, data = T.split_file()
-    monkeypatch.setattr(di, 'scrub', lambda cell, *args, **kwargs: cell[0])
+    monkeypatch.setattr(di, 'scrub', no_scrub)
     monkeypatch.setattr(di, 'full_names', lambda text, pairs, counts: text)
     deid = next(v for k, v in di.run(name, data, None, 7).items() if k.endswith('-deidentified.csv'))
     ok, lines = dw.leak_check(name, data, deid)
@@ -646,7 +651,7 @@ def _header_case_files():
 
 
 sys.path.insert(0, str(ROOT / 'tests'))
-from test_deidentify import NO_HEADER_CASES, TRUE_HEADS  # noqa: E402
+from test_deidentify import DATE_SHAPES, HIDDEN, HIDDEN_BETWEEN, NO_HEADER_CASES, TRUE_HEADS  # noqa: E402
 
 
 @pytest.mark.parametrize('case', [c for c in NO_HEADER_CASES if c != 'under a title line'])
@@ -725,3 +730,298 @@ def test_the_installer_self_test_passes(tmp_path):
     r = subprocess.run(['bash', '-euo', 'pipefail', '-c', block], env=env, capture_output=True, text=True, timeout=120)
     assert r.returncode == 0, r.stdout + r.stderr
     assert 'Leak check: PASSED' in r.stdout and '-deidentified.csv' in r.stdout
+
+
+# ---------- more shapes the leak check catches on its own ----------
+def _no_inline(monkeypatch, what):
+    """The de-identifier with one of its in-text rules switched off, so the raw value really lands in the copy."""
+    monkeypatch.setattr(di, 'INLINE', tuple(p for p in di.INLINE if p[2] != what))
+
+
+def _payer_rows(cell):
+    lines = ['Enc#,DOS,Payer Name,CPT,Billed Amt,Pay Amt']
+    for n in range(25):
+        lines.append('%d,03/%02d/2026,"%s",99214,165.00,82.00' % (8800 + n, n % 28 + 1, cell if n == 3 else 'SAMPLE PLAN A'))
+    return ('\n'.join(lines) + '\n').encode()
+
+
+@pytest.mark.parametrize('cell', ['SAMPLE PLAN A SMP1234567', 'SAMPLE PLAN A 1234567B'])
+def test_a_long_number_beside_letters_in_a_payer_column_is_caught(cell, monkeypatch):
+    _no_inline(monkeypatch, 'long numbers')
+    data = _payer_rows(cell)
+    deid = next(v for k, v in di.run('x.csv', data, None, 7).items() if k.endswith('-deidentified.csv'))
+    assert '1234567' in deid
+    ok, lines = dw.leak_check('x.csv', data, deid)
+    assert not ok and any('6 or more digits' in l and 'Payer Name' in l for l in failed(lines)), failed(lines)
+
+
+@pytest.mark.parametrize('shape', DATE_SHAPES)
+def test_a_date_in_more_shapes_is_caught(shape, monkeypatch):
+    _no_inline(monkeypatch, 'dates')
+    _no_inline(monkeypatch, 'long numbers')                        # or 20260314 and Mar142026 lose their digits anyway
+    data = _payer_rows('SAMPLE PLAN A ' + shape)
+    deid = next(v for k, v in di.run('x.csv', data, None, 7).items() if k.endswith('-deidentified.csv'))
+    assert 'SAMPLE PLAN A ' + shape in deid
+    ok, lines = dw.leak_check('x.csv', data, deid)
+    assert not ok and any('date' in l for l in failed(lines)), failed(lines)
+
+
+def test_a_left_out_line_with_an_amount_under_a_run_together_header_stops_the_run():
+    """PAIDAMT is one word, not an amount word, but the check on lines left out still reads it as an amount column."""
+    lines = ['Enc#,Patient Name,Payer Name,Fin Class,PAIDAMT,DOS,CPT,Mod,Status,Prov Name'] + [
+        '%d,"QUORVEL, PRIYA",SAMPLE PLAN A,Commercial,82.00,03/%02d/2026,99214,25,Paid,Samplemer Quenna' % (4410000 + n, n + 1)
+        for n in range(20)] + ['4419999,,,,77.00,02/02/2026,,,,']
+    data = ('\n'.join(lines) + '\n').encode()
+    deid = next(v for k, v in di.run('x.csv', data, None, 7).items() if k.endswith('-deidentified.csv'))
+    assert '4419999' not in deid and '77.00' not in deid             # the scrub leaves the short line out
+    ok, out = dw.leak_check('x.csv', data, deid)
+    assert not ok and any(l.startswith('FAIL (1)  left out:') for l in out), failed(out)
+
+
+def test_payer_account_and_discharge_columns_are_not_amount_columns():
+    assert not any(dw.amount_header(h) for h in ('Payer Name', 'Account', 'Discharge Date', 'Global Period'))
+    assert all(dw.amount_header(h) for h in ('Pay Amt', 'Unit Price', 'PaidAmount', 'paid_amount', 'Ded Amt', 'Days to Pay'))
+
+
+def test_a_header_printed_again_passes_and_is_counted():
+    lines = ['Enc#,DOS,Payer Name,CPT,Billed Amt,Pay Amt']
+    for n in range(12):
+        if n == 6:
+            lines.append(lines[0])                                    # the header printed again on page two
+        lines.append('%d,03/%02d/2026,SAMPLE PLAN A,99214,165.00,82.00' % (8900 + n, n + 1))
+    data = ('\n'.join(lines) + '\n').encode()
+    f = di.run('x.csv', data, None, 7)
+    deid = next(v for k, v in f.items() if k.endswith('-deidentified.csv'))
+    ok, out = dw.leak_check('x.csv', data, deid)
+    assert ok, failed(out)
+    assert any(l.startswith('PASS  rows:') and 'copies of the header row left out 1' in l for l in out), out
+
+
+def test_a_csv_line_with_more_cells_than_its_header_is_caught(monkeypatch):
+    monkeypatch.setattr(di, 'wide_row', lambda rows, h: None)        # the de-identifier's own stop switched off
+    lines = ['Enc#,Patient Name,DOS,Payer Name,CPT,Pay Amt']
+    for n in range(12):
+        who = 'Quorvel, Priya' if n == 4 else '"Samplemer, Quenna"'
+        lines.append('%d,%s,03/%02d/2026,SAMPLE PLAN A,99214,82.00' % (9000 + n, who, n + 1))
+    data = ('\n'.join(lines) + '\n').encode()
+    deid = next(v for k, v in di.run('x.csv', data, None, 7).items() if k.endswith('-deidentified.csv'))
+    ok, out = dw.leak_check('x.csv', data, deid)
+    assert not ok and any('more cells than its header row' in l for l in failed(out)), failed(out)
+    assert not any('Quorvel' in l or 'Priya' in l for l in out)
+
+
+@pytest.mark.parametrize('kind,label', [('damaged', 'file'), ('wide', 'file'), ('headerless', 'headers')])
+def test_a_file_that_stops_is_blocked_with_a_fixed_message(box, kind, label):
+    sys.path.insert(0, str(ROOT / 'tests'))
+    import test_deidentify as td
+    if kind == 'damaged':
+        name, data = 'report.xlsx', td.damaged_xlsx('a name where a string number belongs')
+    elif kind == 'wide':
+        name, data = td.wide_file()
+    else:
+        name, data = 'report.csv', td.no_header_file('one word that names a column in six cells')
+    box['gate'].write_text('armed\n')
+    drop(box, name=name, data=data)
+    (res,) = dw.run_once(box, seed=3)
+    assert res[0] is False
+    text = next(box['outbox'].iterdir()).read_text()
+    want = {'damaged': di.UNREADABLE, 'wide': di.EXTRA_CELLS % 4, 'headerless': di.NO_HEADER}[kind]
+    assert 'FAIL  %s: %s' % (label, want) in text
+    assert not re.search('Quorvel|Priya|Samplemer|Quenna', text + box['log'].read_text())
+
+
+def test_the_sheet_name_check_renames_every_sheet():
+    sys.path.insert(0, str(ROOT / 'tests'))
+    import test_deidentify as td
+    name, data = td.hidden_first_xlsx()
+    import zipfile
+    wb = zipfile.ZipFile(io.BytesIO(dw.neutral_sheet(data))).read('xl/workbook.xml')
+    assert re.findall(rb'<sheet name="([^"]*)"', wb) == [b'Sheet1', b'Sheet2']
+    deid = next(v for k, v in di.run(name, data, None, 7).items() if k.endswith('-deidentified.csv'))
+    rec = next(v for k, v in di.run(name, data, None, 7).items() if k.endswith('-deid-record.txt'))
+    ok, out = dw.leak_check(name, data, deid, rec, 7)
+    assert ok and 'PASS  sheet name: the copy and the record are the same whatever the sheets are called' in out, failed(out)
+
+
+# A character in front of a name doesn't split it, so the scrub hides that one even with its cleaning off.
+@pytest.mark.parametrize('cell', [c for c in HIDDEN if c.startswith('Pri')])
+def test_a_name_with_a_hidden_character_is_caught_by_the_leak_check_alone(cell, monkeypatch):
+    sys.path.insert(0, str(ROOT / 'tests'))
+    import test_deidentify as td
+    monkeypatch.setattr(di, 'clean', lambda v: v)                  # the de-identifier's own cleaning switched off
+    name, data = td.hidden_file(cell)
+    deid = next(v for k, v in di.run(name, data, None, 7).items() if k.endswith('-deidentified.csv'))
+    assert cell in deid
+    ok, out = dw.leak_check(name, data, deid)
+    assert not ok and any('full name' in l for l in failed(out)), failed(out)
+    assert not any('Quorvel' in l or 'Priya' in l for l in out)
+
+
+# Between two words, a character that shows nothing would run them together once taken out, so the leak check reads
+# each such character both ways, taken out and as a space, and fails on either.
+@pytest.mark.parametrize('cell', HIDDEN_BETWEEN)
+def test_a_name_parted_by_a_hidden_character_is_caught_by_the_leak_check_alone(cell, monkeypatch):
+    sys.path.insert(0, str(ROOT / 'tests'))
+    import test_deidentify as td
+    monkeypatch.setattr(di, 'clean', lambda v: v)                  # the de-identifier's own cleaning switched off
+    name, data = td.hidden_between_file(cell)
+    deid = next(v for k, v in di.run(name, data, None, 7).items() if k.endswith('-deidentified.csv'))
+    assert cell in deid
+    ok, out = dw.leak_check(name, data, deid)
+    assert not ok and any('full name' in l for l in failed(out)), failed(out)
+    assert not any('Quorvel' in l or 'Priya' in l for l in out)
+
+
+@pytest.mark.parametrize('cell', HIDDEN_BETWEEN)
+def test_a_name_the_scrub_ran_together_is_caught_by_the_leak_check_alone(cell, monkeypatch):
+    sys.path.insert(0, str(ROOT / 'tests'))
+    import test_deidentify as td
+    monkeypatch.setattr(di, 'hidden_breaks', lambda v: ())        # the de-identifier reads each cell one way only
+    name, data = td.hidden_between_file(cell)
+    deid = next(v for k, v in di.run(name, data, None, 7).items() if k.endswith('-deidentified.csv'))
+    assert 'PriyaQuorvel' in deid
+    ok, out = dw.leak_check(name, data, deid)
+    assert not ok and any('full name' in l for l in failed(out)), failed(out)
+
+
+# A name cell with characters that show nothing both inside a word and between two words reads neither all joined
+# nor all parted; the leak check also cuts it at them in every way. Made up.
+CUT_NAMES = ['"De La\u00adZo\u00adrvia, Amara"', '"De La\u200bZo\u2060r\u00advia, Am\u200bara"', '"Amara Zor\u00advia\u200bDe La"']
+
+
+def cut_name_file(cell):
+    lines = ['Enc#,Patient Name,DOS,Payer Name,CPT,Pay Amt']
+    for n in range(12):
+        lines.append('%d,%s,03/%02d/2026,%s,99214,82.00' % (9000 + n, cell, n + 1, 'SAMPLE PLAN A AMARA ZORVIA' if n % 2 else 'SAMPLE PLAN A'))
+    return 'report.csv', ('\n'.join(lines) + '\n').encode()
+
+
+@pytest.mark.parametrize('cell', CUT_NAMES)
+def test_a_name_cut_inside_and_between_its_words_is_caught_by_the_leak_check_alone(cell, monkeypatch):
+    monkeypatch.setattr(di, 'full_names', lambda text, pairs, counts: text)
+    name, data = cut_name_file(cell)
+    deid = next(v for k, v in di.run(name, data, None, 7).items() if k.endswith('-deidentified.csv'))
+    assert 'AMARA ZORVIA' in deid
+    ok, out = dw.leak_check(name, data, deid)
+    assert not ok and any('full name' in l for l in failed(out)), failed(out)
+    assert not any(w in ' '.join(out).lower() for w in ('amara', 'zorvia'))
+
+
+@pytest.mark.parametrize('cell', CUT_NAMES)
+def test_a_name_cut_inside_and_between_its_words_passes_once_hidden(cell):
+    name, data = cut_name_file(cell)
+    deid = next(v for k, v in di.run(name, data, None, 7).items() if k.endswith('-deidentified.csv'))
+    assert 'ZORVIA' not in deid and 'SAMPLE PLAN A [name] [name]' in deid
+    ok, out = dw.leak_check(name, data, deid)
+    assert ok, failed(out)
+
+
+@pytest.mark.parametrize('cell', HIDDEN_BETWEEN)
+@pytest.mark.parametrize('keep', [False, True])
+def test_a_name_parted_by_a_hidden_character_passes_once_hidden(cell, keep):
+    sys.path.insert(0, str(ROOT / 'tests'))
+    import test_deidentify as td
+    name, data = td.hidden_between_file(cell)
+    deid = next(v for k, v in di.run(name, data, {'Remark': 'keep'} if keep else None, 7).items()
+                if k.endswith('-deidentified.csv'))
+    ok, out = dw.leak_check(name, data, deid)
+    assert ok, failed(out)
+
+
+@pytest.mark.parametrize('ch', ['\ue000', '\U000f0001', '\u0378'])
+def test_a_name_parted_by_a_private_use_or_unassigned_character_stops_the_run(ch):
+    sys.path.insert(0, str(ROOT / 'tests'))
+    import test_deidentify as td
+    name, data = td.hidden_between_file('Priya%sQuorvel' % ch)
+    deid = next(v for k, v in di.run(name, data, None, 7).items() if k.endswith('-deidentified.csv'))
+    ok, out = dw.leak_check(name, data, deid)
+    assert not ok and any('full name' in l for l in failed(out)), failed(out)
+
+
+def test_a_windows_csv_passes_with_every_name_hidden(box):
+    sys.path.insert(0, str(ROOT / 'tests'))
+    import test_deidentify as td
+    box['gate'].write_text('armed\n')
+    drop(box, name='cpt payment report.csv', data=td.windows_file()[1])
+    (res,) = dw.run_once(box, seed=3)
+    assert res[0], failed(res[1])
+    copy = next(p for p in box['outbox'].iterdir() if p.name.endswith('-deidentified.csv')).read_text()
+    assert '\u2122' in copy and not re.search('(?i)quorvel|priya|quenna|zorvia', copy)
+
+
+def test_a_code_beside_a_month_word_passes_the_leak_check():
+    sys.path.insert(0, str(ROOT / 'tests'))
+    import test_deidentify as td
+    name, data = td.month_codes_file()
+    deid = next(v for k, v in di.run(name, data, None, 7).items() if k.endswith('-deidentified.csv'))
+    assert 'OCT 92134' in deid and 'JUNE 3000 HMO' in deid and '99213 MAY BE BILLED' in deid
+    ok, out = dw.leak_check(name, data, deid)
+    assert ok, failed(out)
+
+
+def test_a_resaved_excel_file_links_with_the_export_it_came_from(box):
+    """One visit read as 4410037 from the export and as 4410037.0 from a copy another program saved gets one code."""
+    sys.path.insert(0, str(ROOT / 'tests'))
+    import test_deidentify as td
+    box['gate'].write_text('armed\n')
+    drop(box, name='cpt payment report.csv', data=SAMPLE.read_bytes())
+    drop(box, name='cpt payment report again.xlsx', data=td.resaved_xlsx()[1])
+    done = dw.run_once(box, seed=None)
+    assert len(done) == 2 and all(ok for ok, _ in done), [l for _, ls in done for l in ls if l.startswith('FAIL')]
+    a, b = codes_by_visit(box).values()
+    assert a == b and len(a) == 30                                   # every visit, one code, in both keys
+    copies = [p.read_text() for p in box['outbox'].iterdir() if p.name.endswith('-deidentified.csv')]
+    assert all('99214.0' not in c and '99214' in c for c in copies)
+
+
+# A character that shows nothing beside a date or a number in a kept cell (7<zero-width space>03/14/1962), inside and
+# beside one, or running a number into an amount (5125550134<zero-width space>.50): with the de-identifier not
+# noticing the character, the leak check reads the raw cell both ways and finds what is left in the copy. Made up.
+BESIDE = [('Payer Name', 'SAMPLE PLAN A 7\u200b03/14/1962'), ('Payer Name', 'SAMPLE PLAN A DOB\u200bMAR 14 1962'),
+          ('Payer Name', 'SAMPLE PLAN A ID 9\u200b123-45-6789'), ('Payer Name', 'SAMPLE PLAN A PH 7\u200b512-555-0134'),
+          ('Payer Name', 'SAMPLE PLAN A 7\u200b03/1\u00ad4/1962'),
+          # a whole cell that reads as an amount only with the character taken out, in a payer and an amount column
+          ('Payer Name', '5125550134\u200b.50'), ('Payer Name', '123456789\u200b0.00'),
+          ('Pay Amt', '2048193\u200b82.00')]
+
+
+def beside_file(column, cell):
+    lines = ['Enc#,DOS,Payer Name,CPT,Pay Amt'] + ['%d,03/%02d/2026,"%s",99214,"%s"' % (
+        9500 + n, n + 1, cell if column == 'Payer Name' and n % 2 else 'SAMPLE PLAN A',
+        cell if column == 'Pay Amt' and n % 2 else '82.00') for n in range(12)]
+    return 'report.csv', ('\n'.join(lines) + '\n').encode()
+
+
+# a character that shows nothing at the start or end of a cell that is otherwise an amount
+EDGE = [('Payer Name', '123456789.50\u200b'), ('Pay Amt', '\ufeff204819380.00')]
+
+
+@pytest.mark.parametrize('column,cell', BESIDE + EDGE)
+def test_a_value_beside_a_character_that_shows_nothing_is_caught_by_the_leak_check_alone(column, cell, monkeypatch):
+    monkeypatch.setattr(di, 'HIDDEN_RUN', re.compile('(?!)'))     # the de-identifier no longer notices the character
+    name, data = beside_file(column, cell)
+    deid = next(v for k, v in di.run(name, data, None, 7).items() if k.endswith('-deidentified.csv'))
+    assert re.sub('[\u200b\u00ad\ufeff]', '', cell) in deid
+    ok, lines = dw.leak_check(name, data, deid)
+    assert not ok and [l for l in failed(lines) if 'read both ways' in l], failed(lines)
+
+
+@pytest.mark.parametrize('column,cell', BESIDE + EDGE + [('Pay Amt', '1,234\u200b.56'), ('Pay Amt', '82.00\u200b')])
+def test_a_value_beside_a_character_that_shows_nothing_passes_once_replaced(column, cell):
+    name, data = beside_file(column, cell)
+    deid = next(v for k, v in di.run(name, data, None, 7).items() if k.endswith('-deidentified.csv'))
+    ok, lines = dw.leak_check(name, data, deid)
+    assert ok, failed(lines)
+
+
+def test_a_cell_with_too_many_characters_that_show_nothing_stops_the_run():
+    """More than the leak check will read, in a kept cell or a name cell. Made up."""
+    many = '\u200b'.join('SAMPLEPLANA')
+    for header, cell in (('Payer Name', 'SAMPLE PLAN A ' + many + ' ' + many + ' ' + many + ' ' + many), ('Patient Name', many * 4)):
+        lines = ['Enc#,DOS,Patient Name,Payer Name,CPT,Pay Amt'] + ['%d,03/%02d/2026,%s,%s,99214,82.00' % (
+            9500 + n, n + 1, cell if header == 'Patient Name' and n % 2 else 'SAMPLE PATIENT',
+            cell if header == 'Payer Name' and n % 2 else 'SAMPLE PLAN A') for n in range(12)]
+        data = ('\n'.join(lines) + '\n').encode()
+        deid = next(v for k, v in di.run('report.csv', data, None, 7).items() if k.endswith('-deidentified.csv'))
+        ok, lines = dw.leak_check('report.csv', data, deid)
+        assert not ok and [l for l in failed(lines) if 'too many' in l], (header, failed(lines))

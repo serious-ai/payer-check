@@ -18,7 +18,7 @@ raw file is left untouched in the inbox. That keeps BAA section 4.4 in the tool,
 What leaves ~/PHI-Work: the de-identified copy, its record, and a leak-check report that holds counts and column
 headers only, never a cell value. Output files are named by run time and words from a fixed list, so a raw file
 name can't carry a patient name into the outbox, and the leak check confirms the copy and record are the same
-whatever the file and its first sheet are called.
+whatever the file and its sheets are called.
 
 Files that land together are linked: when two or more files in one run lead with the same visit or claim number
 header (Enc#, say; never MRN, account or member numbers), that column gets one set of random codes across them, so a
@@ -35,7 +35,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import deidentify as di  # noqa: E402
 
-WATCH_VERSION = '0.4.0'
+WATCH_VERSION = '0.4.1'
 SETTLE_SECONDS = 20                 # a file must sit unchanged this long (a download still in progress is skipped)
 PARTIAL = re.compile(r'\.(crdownload|download|part|partial|tmp)$|^~\$|^\.', re.I)
 OK_EXT = re.compile(r'\.(csv|xlsx|txt)$', re.I)
@@ -43,10 +43,25 @@ OK_EXT = re.compile(r'\.(csv|xlsx|txt)$', re.I)
 # ---------- the independent leak check ----------
 # Written separately from deidentify.py's own rules on purpose: it doesn't ask how a column was classified, it
 # compares the copy against the raw file and against patterns, so a mistake in one is caught by the other.
+MONTH_WORD = r'(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|' \
+             r'oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?'
 DATE_IN_TEXT = re.compile(
     r'\b[0-9]{1,2}[/-][0-9]{1,2}[/-](?:[0-9]{4}|[0-9]{2})\b|\b(?:19|20)[0-9]{2}[/-][0-9]{1,2}[/-][0-9]{1,2}\b'
     r'|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.? [0-9]{1,2}(?:st|nd|rd|th)?\b'
-    r'|\b[0-9]{1,2}[- ](?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b|\b(?:19|20)[0-9]{6}\b', re.I)
+    r'|\b[0-9]{1,2}[- ](?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b|\b(?:19|20)[0-9]{6}\b'
+    # 14th March, 14MAR2026, Mar-14, and three groups of digits around a dot or a space (3.14.2026, 2026.03.14)
+    r'|\b[0-9]{1,2}(?:st|nd|rd|th)[- ]?' + MONTH_WORD + r'(?![a-z])|\b[0-9]{1,2}' + MONTH_WORD + r'[0-9]{2,4}\b'
+    r'|\b' + MONTH_WORD + r'-[0-9]{1,2}\b'
+    r'|\b[0-9]{1,2}[. ][0-9]{1,2}[. ](?:19|20)[0-9]{2}\b|\b(?:19|20)[0-9]{2}[. ][0-9]{1,2}[. ][0-9]{1,2}\b'
+    # a month word beside a day or a year, whatever of / . , - or a space sits between (Mar/14/1962, 14.Mar.1962,
+    # Mar14, 14th of March, 2026 Mar), not beside a code (Oct 92134, 99213 may be billed), and three groups of digits
+    # joined by underscores (2026_03_14)
+    r'|(?<![a-z])' + MONTH_WORD + r'(?![a-z])[-/., ]{0,2}(?:(?:19|20)[0-9]{2}|(?:0?[1-9]|[12][0-9]|3[01])(?:st|nd|rd|th)?'
+    r'(?:[-/., ]{1,2}[0-9]{2}|[-/., ]{0,2}(?:19|20)[0-9]{2})?)(?![0-9])'
+    r'|(?<![-a-z0-9])(?:[0-9]{1,2}(?:st|nd|rd|th)?(?: of)?|(?:19|20)[0-9]{2})[-/., ]{0,2}' + MONTH_WORD + r'(?![a-z])'
+    r'|(?<![0-9a-z])(?:[0-9]{1,2}_[0-9]{1,2}_(?:19|20)[0-9]{2}|(?:19|20)[0-9]{2}_[0-9]{1,2}_[0-9]{1,2})(?![0-9a-z])'
+    r'|(?<![0-9.])(?:0?[1-9]|[12][0-9]|3[01])[-/.](?:0?[1-9]|[12][0-9]|3[01])[-/.](?:[0-9]{4}|[0-9]{2})(?![0-9]|\.[0-9])'   # 3.14.26, 3/14.2026
+    r'|\b[0-9]{1,2}/[0-9]{1,2}\b', re.I)                              # and a month and day alone (3/14)
 PATTERNS = {
     'email address': re.compile(r'[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}'),
     'web link': re.compile(r'https?://|www\.', re.I),
@@ -85,10 +100,25 @@ CODE_HDR_WORDS = {'code', 'codes', 'cd', 'cds', 'carc', 'rarc'}
 DESC_WORDS = {'desc', 'descr', 'descrip', 'description', 'descriptions'}
 # CO-16, N290, MA130, B13, CO, 97: a group code, a known letter prefix and 1 to 3 digits. Not 94F or F94 (ages).
 REASON_CODE = re.compile(r'^(?:(?:CO|PR|OA|PI|CR)[-:]?)?(?:MA|[ABDMNPWY])?[0-9]{1,3}$|^(?:CO|PR|OA|PI|CR)$')
-AMOUNT_HDR = re.compile(r'amt|amount|billed|allowed|alwd|aprv|paid|pay|charge|price|fee|total|balance|bal|units?\b|qty|'
-                        r'days|count|rvu|rate|adj|copay|coins|deduct', re.I)
+# A whole word of the header, so Payer, Account and Discharge are not amount columns
+AMOUNT_WORDS = set('amt amts amount amounts billed allowed alwd aprv approved paid pay payment payments pmt pymt charge '
+                   'charges chg price fee fees total totals balance bal unit units qty quantity days count rvu rvus rate '
+                   'rates adj adjustment adjustments copay coins coinsurance deduct deductible ded'.split())
+
+
+
+def amount_header(h):
+    return bool(set(header_words(h)) & AMOUNT_WORDS)
+
+
+# Check 12 asks the other way round, which lines left out hold an amount, so there a broad test is the safe side and a
+# run-together header (PAIDAMT) still counts.
+AMOUNT_ANYWHERE = re.compile(r'amt|amount|billed|allowed|alwd|aprv|paid|pay|charge|price|fee|total|balance|bal|units?\b|qty|'
+                             r'days|count|rvu|rate|adj|copay|coins|deduct', re.I)
 MONEY = re.compile(r'^-?\(?\$?[0-9,]*\.[0-9]{1,2}\)?$')
 LONG_INT = re.compile(r'(?<![0-9.])[0-9]{6,}(?![0-9]*\.[0-9])')
+# a raw cell that held characters that show nothing is never an amount (check 4b), so any run of six or more digits
+HELD_PATTERNS = list(PATTERNS.values()) + [re.compile(r'(?<![0-9])[0-9]{6,}(?![0-9])')]
 TOKEN = re.compile(r'[a-z0-9]{5,}')
 CODE_VALUE = re.compile(r'^[A-Z][0-9]*[0-9]{4,}$')
 PERSON_HDR = re.compile(r'patient|\bpt\b|dob|birth|ssn|social|phone|fax|e-?mail|address|street|city|zip|postal|'
@@ -105,9 +135,145 @@ SELF_PAY_ONLY = re.compile(r'^[\W_]*(?:(?:self|selfpay|cash|private|patient|pt|p
                            r'[\W_]*)+$', re.I)
 
 
+# Characters that show nothing come out of the raw cells and of the copy before any check, so one inside a name
+# (Pri<zero-width space>ya) can't hide it from the name checks, and any other kind of space reads as a space. Found by
+# Unicode category here, apart from the de-identifier's own list: control (but tab and line breaks), format,
+# private-use, unassigned and surrogate characters, plus the ignorable marks and fillers that sit in other categories.
+# One between two words (Priya<zero-width space>Quorvel) would join them, so the name checks also read each cell with
+# every such character as a space, and fail on either reading. One beside a date or a number (7<zero-width space>
+# 03/14/1962) would run it into the next word, so the pattern checks read each raw kept cell both ways too (check 4b).
+UNSEEN_MARKS = re.compile('[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u3164\ufe00-\ufe0f\uffa0\U000e0100-\U000e01ef]')
+
+
+def unseen_out(v, gap=''):
+    """v with characters that show nothing taken out, or with gap, each one read as gap."""
+    if v.isascii() and v.isprintable():
+        return v
+    out = []
+    for ch in v:
+        if ch in '\t\n\r':
+            out.append(ch)
+        elif ch.isspace():
+            out.append(' ')
+        elif UNSEEN_MARKS.match(ch) or unicodedata.category(ch) in ('Cc', 'Cf', 'Co', 'Cn', 'Cs'):
+            out.append(gap)
+        else:
+            out.append(ch)
+    return ''.join(out)
+
+
+def unseen_cuts(v):
+    """The offsets in unseen_out(v) where it took characters that show nothing out."""
+    cuts, at = [], 0
+    for ch in v:
+        if ch in '\t\n\r' or ch.isspace() or not (UNSEEN_MARKS.match(ch) or unicodedata.category(ch) in ('Cc', 'Cf', 'Co', 'Cn', 'Cs')):
+            at += 1
+        elif not cuts or cuts[-1] != at:
+            cuts.append(at)
+    return tuple(cuts)
+
+
+def raw_rows(data):
+    """The raw file's cells as the de-identifier's readers give them, but cleaned only by unseen_out, so a mistake in
+    its own cleaning can't hide the same thing from both. A cell that held characters that show nothing carries a
+    third part, its text with each of them read as a space, and a fourth, where they were taken out (unseen_cuts). A
+    file the readers can't read stops with UNREADABLE."""
+    if data[:2] == b'PK':
+        try:
+            rows = di.read_xlsx(data)[0]
+        except Exception:
+            raise di.Stopped(di.UNREADABLE) from None
+    else:
+        rows = di.read_csv(data)
+    out = []
+    for r in rows:
+        row = []
+        for v, d in r:
+            a, b = unseen_out(v), unseen_out(v, ' ')
+            row.append((a, d) if a == b else (a, d, b, unseen_cuts(v)))
+        out.append(row)
+    return out
+
+
+MOST_CUTS = 32     # a raw cell with characters that show nothing in more places than this fails: no export holds that many
+
+
+def holds_any(text, found, lengths):
+    """Whether text holds any of the strings in found, whose lengths are lengths: each piece of text of one of those
+    lengths is looked up, so a long column takes one pass rather than one per string."""
+    return any(text[k:k + n] in found for n in lengths for k in range(len(text) - n + 1))
+
+
+def inner_cuts(cell):
+    """Where characters that show nothing came out of a raw cell from between two characters that aren't spaces."""
+    text = cell[0]
+    return [c for c in cell[3] if 0 < c < len(text) and not text[c - 1].isspace() and not text[c].isspace()]
+
+
+def cut_views(cell):
+    """For a raw cell that held characters that show nothing, each way to read it: each place between two characters
+    that aren't spaces where they came out (inner_cuts) read as nothing or as a space, every combination when there are
+    up to four such places, otherwise none and all as spaces and each one alone the other way. Each reading comes with,
+    for each of its characters, its offset in the cell's text (-1 for a space put in). None when there are more than
+    MOST_CUTS such places."""
+    text, cuts = cell[0], inner_cuts(cell)
+    if len(cuts) > MOST_CUTS:
+        return None
+    if len(cuts) <= 4:
+        picks = [[c for k, c in enumerate(cuts) if mask >> k & 1] for mask in range(1 << len(cuts))]
+    else:
+        picks = [[], cuts] + [[c] for c in cuts] + [[c for c in cuts if c != x] for x in cuts]
+    out = []
+    for pick in picks:
+        view, src, at = [], [], 0
+        for c in pick:
+            view.append(text[at:c] + ' ')
+            src += list(range(at, c)) + [-1]
+            at = c
+        view.append(text[at:])
+        src += range(at, len(text))
+        out.append((''.join(view), src))
+    return out
+
+
+def both_ways(cell):
+    """A raw cell's text with characters that show nothing taken out, and, if it held any, read as spaces."""
+    return cell[0:3:2] if len(cell) > 2 else cell[:1]
+
+
+def cut_pieces(cell):
+    """For a raw cell that held characters that show nothing, each run of letters they were taken out of, cut at them
+    in every way (Zo<soft hyphen>r<soft hyphen>via gives Zo, Zor, Zorvia, r, rvia and via), so a name that reads
+    neither with all of them taken out nor with all of them read as spaces (De La<soft hyphen>Zo<soft hyphen>rvia) is
+    still read whole. None when a run holds more than MOST_CUTS."""
+    if len(cell) < 4:
+        return set()
+    text, cuts, out, k = cell[0], cell[3], set(), 0
+    while k < len(text):
+        j = k
+        while j < len(text) and (text[j].isalpha() or unicodedata.category(text[j])[0] == 'M'):
+            j += 1
+        points = [k] + [p for p in cuts if k < p < j] + [j]
+        if len(points) > MOST_CUTS + 2:
+            return None                                 # too many to cut every way, so the name check fails
+        if len(points) > 2:
+            out |= {text[p:q] for n, p in enumerate(points) for q in points[n + 1:]}
+        k = max(j, k + 1)
+    return out
+
+
 def raw_table(name, data):
-    rows = di.read_xlsx(data)[0] if data[:2] == b'PK' else di.read_csv(data)
-    return table_of(rows)
+    return table_of(raw_rows(data))
+
+
+def wide_lines(data):
+    """How many CSV lines under the header row have a filled cell past the header row's last cell. A CSV cell has
+    no column letter, so a comma left unquoted shifts the rest of its line under the wrong headers."""
+    if data[:2] == b'PK':
+        return 0
+    rows = raw_rows(data)
+    h = di.find_header(rows)
+    return sum(1 for r in rows[h + 1:] if any(not di.is_blank(c) for c in r[len(rows[h]):]))
 
 
 def table_of(rows):
@@ -124,11 +290,13 @@ def table_of(rows):
     return headers, body
 
 
-# Words that name a column, written apart from the de-identifier's own list. A raw header row holds at least one.
+# Words that name a column, written apart from the de-identifier's own list. A raw header row holds several.
 HEADER_TERMS = set('amt amount amounts date dates dt dos name names payer payers payor cpt code codes cd cds desc id num '
                    'number nbr no enc encounter acct account type status bal balance units unit dx diag pos provider '
                    'claim insurance ins patient pt charge charges payment payments adjustment adjustments price fee tran '
-                   'reason remark remarks first last middle city state zip service svc procedure procedures visits'.split())
+                   'reason remark remarks first last middle city state zip service svc procedure procedures visits '
+                   'description descr source class fin financial place serv rendering referring notes note comment '
+                   'comments memo contact responsible relationship language activity'.split())
 # A Last, First shape is a header only when every word in it is a header word (Last, First; City, State Zip)
 # A header with a comma or semicolon is a header only when every word in it is a header word, in a to z
 # (Last, First, MI; City, State, Zip; Charges, Total; Date, Posted).
@@ -145,35 +313,54 @@ HEADER_DATES = re.compile(r'(?<![a-z])' + MONTH + r'[^a-z0-9]*[0-9]|[0-9](?:st|n
                           r'(?![a-z])|(?<![0-9])[0-9]{1,4}[^a-z0-9]+[0-9]{1,2}[^a-z0-9]+[0-9]{2,4}(?![0-9])')
 
 
-def header_faults(rh, every):
-    """How many raw headers read as a cell of a patient's line: a date, five or more digits, a comma or semicolon
-    with a word that isn't a header word or isn't in a to z, an email, phone, SSN, link or IP shape, or a value that turns up again in its own
-    column below (a header printed again on a later page doesn't count). A header row that names no column at all
-    counts as one. Written apart from the de-identifier's own test, so a fault there can't hide one here."""
+def header_copy(rh):
+    """A test for a raw line that is the header row printed again (on a later page), case aside."""
     raw = [h.strip().lower() for h in rh]
     names = [re.sub(r' \([0-9]+\)$', '', h) for h in raw]          # a second Payer is Payer (2) in the table
     blank = [bool(re.fullmatch(r'column [0-9]+', h)) for h in raw]
-    def reprint(r):
+
+    def reprint(row):
+        r = [c[0].strip().lower() for c in row]
         return all((r[i] if i < len(r) else '') in (('',) if blank[i] else (raw[i], names[i])) for i in range(len(raw)))
-    body = [r for r in ([c[0].strip().lower() for c in row] for row in every) if not reprint(r)]
+    return reprint
+
+
+def header_faults(rh, every):
+    """How many raw headers read as a cell of a patient's line: a date, five or more digits, a comma or semicolon
+    with a word that isn't a header word or isn't in a to z, an email, phone, SSN, link or IP shape, or a value that turns up again in its own
+    column below (a header printed again on a later page doesn't count). A header row in which fewer than two
+    headers, or fewer than half of those with a letter in them, hold a word that names a column counts as one, since a
+    patient's line can hold one such word (claim) among names. Written apart from the de-identifier's own test, so a fault there can't hide one here."""
+    raw = [h.strip().lower() for h in rh]
+    names = [re.sub(r' \([0-9]+\)$', '', h) for h in raw]          # a second Payer is Payer (2) in the table
+    blank = [bool(re.fullmatch(r'column [0-9]+', h)) for h in raw]
+    reprint = header_copy(rh)
+    body = [[c[0].strip().lower() for c in row] for row in every if not reprint(row)]
     n = sum(1 for i, h in enumerate(names) if h and not blank[i] and (
         re.search(r'[0-9]{5}', h) or HEADER_DATES.search(h) or HEADER_STREET.search(h)
         or any(p.search(h) for p in PATTERNS.values())
         or (re.search('[,;]', h) and (re.search(r'[^\W\d_]', re.sub('[a-z]', '', h))
                                       or any(w not in COMMA_WORDS for w in header_words(rh[i]))))
         or any(i < len(r) and r[i] == h for r in body)))
-    named = any(set(header_words(rh[i])) & HEADER_TERMS for i in range(len(rh)) if names[i] and not blank[i])
-    return n + (0 if named else 1)
+    shown = [i for i in range(len(rh)) if names[i] and not blank[i] and any(ch.isalpha() for ch in names[i])]
+    named = sum(1 for i in shown if set(header_words(rh[i])) & HEADER_TERMS)
+    return n + (0 if named >= 2 and 2 * named >= len(shown) else 1)
 
 
 def neutral_sheet(data):
-    """The same workbook with its first sheet renamed Sheet1."""
+    """The same workbook with every sheet renamed, in order, Sheet1, Sheet2 and so on (the one read may not be the
+    first, when the first is hidden)."""
     src, buf = zipfile.ZipFile(io.BytesIO(data)), io.BytesIO()
+    k = [0]
+
+    def renamed(m):
+        k[0] += 1
+        return m.group(1) + b'"Sheet%d"' % k[0]
     with zipfile.ZipFile(buf, 'w', zipfile.ZIP_DEFLATED) as out:
         for info in src.infolist():
             b = src.read(info.filename)
             if info.filename == 'xl/workbook.xml':
-                b = re.sub(rb'(<(?:[A-Za-z0-9_]+:)?sheet\b[^>]*?\bname\s*=\s*)(?:"[^"]*"|\'[^\']*\')', rb'\1"Sheet1"', b, count=1)
+                b = re.sub(rb'(<(?:[A-Za-z0-9_]+:)?sheet\b[^>]*?\bname\s*=\s*)(?:"[^"]*"|\'[^\']*\')', renamed, b)
             out.writestr(info, b)
     return buf.getvalue()
 
@@ -185,8 +372,13 @@ def leak_check(name, data, deid_csv, record=None, seed=None, visit_map=None):
     n = header_faults(rh, every)
     if n:                                               # stop before any header is quoted in the report
         return False, ['FAIL (%d)  headers: the raw header row reads as a line of data, so nothing else was checked' % n]
-    out = list(csv.reader(io.StringIO(deid_csv, newline='')))
+    reprint = header_copy(rh)
+    copies = sum(1 for r in every if reprint(r))
+    every = [r for r in every if not reprint(r)]        # the header printed again on a later page is not a line
+    copy = list(csv.reader(io.StringIO(deid_csv, newline='')))
+    out = [[unseen_out(v) for v in r] for r in copy]
     oh, orows = out[0], out[1:]
+    spaced = [[unseen_out(v, ' ') for v in r] for r in copy[1:]]     # the copy with those characters read as spaces
 
     # A data line fills at least half of the columns that most lines fill, and two or more cells, and when nine in ten
     # such lines have a coded visit number or a date, it has one too. Check 12 asks a different question of the rest.
@@ -208,24 +400,29 @@ def leak_check(name, data, deid_csv, record=None, seed=None, visit_map=None):
     lines = [r for r in every if is_data(r)]
     if lines and (coded or dated) and 10 * sum(1 for r in lines if visit_or_date(r)) >= 9 * len(lines):
         lines = [r for r in lines if visit_or_date(r)]       # nearly every line has one, so a line without is a footer
-    footers = [r for r in every if not any(r is x for x in lines)]
+    in_lines = {id(x) for x in lines}                        # by identity, in one pass rather than one per line
+    footers = [r for r in every if id(r) not in in_lines]
     body = lines
-    paid = [i for i, h in enumerate(rh) if AMOUNT_HDR.search(h)]
+    paid = [i for i, h in enumerate(rh) if AMOUNT_ANYWHERE.search(h)]
     checks = []
 
     def check(label, failures, detail=''):
         checks.append((label, failures, detail))
 
     # 1. rows reconcile
-    check('rows: every raw data row has one output row (raw %d, totals and footer lines left out %d, output %d)'
-          % (len(every), len(footers), len(orows)), 0 if len(body) == len(orows) else abs(len(body) - len(orows)))
+    check('rows: every raw data row has one output row (raw %d, totals and footer lines left out %d, %soutput %d)'
+          % (len(every), len(footers), 'copies of the header row left out %d, ' % copies if copies else '', len(orows)),
+          0 if len(body) == len(orows) else abs(len(body) - len(orows)))
+
+    # 1b. no CSV line holds more cells than the header row: the rest of such a line would sit under the wrong headers
+    check('cells: no CSV line has more cells than its header row', wide_lines(data))
 
     # 2. headers: nothing that names a person-level field, and no other person's field beside a payer word
     def all_codes(j):
         vals = [o[j].strip() for o in orows if j < len(o) and o[j].strip()]
         return all(CODE_VALUE.match(v) or re.fullmatch(r'(19|20)[0-9]{2}|90\+|[0-9]{1,2}', v) for v in vals)
     bad_h = [h for j, h in enumerate(oh) if PERSON_HDR.search(h) and (not ALLOWED_HDR.search(h) or OTHER_HDR.search(h))
-             and not AMOUNT_HDR.search(h) and not all_codes(j)]
+             and not amount_header(h) and not all_codes(j)]
     check('headers: no patient-level field kept in the clear (coded or year-only columns are fine)', len(bad_h), ', '.join(bad_h))
 
     # 3. raw values from every column that was NOT passed through verbatim must not reappear anywhere. Output rows
@@ -270,10 +467,47 @@ def leak_check(name, data, deid_csv, record=None, seed=None, visit_map=None):
     for o in orows:
         for j, cell in enumerate(o):
             h = oh[j] if j < len(oh) else ''
-            if cell and not AMOUNT_HDR.search(h) and LONG_INT.search(cell):
+            if cell and not amount_header(h) and LONG_INT.search(cell):
                 n += 1
                 cols.add(h)
     check('patterns: no number of 6 or more digits outside amount columns', n, ', '.join(sorted(cols)))
+
+    # 4b. the same patterns in each kept raw cell that held characters that show nothing, read both ways where one sat
+    # between two others (cut_views): what they find in any reading must not reach that column of the copy, so such a
+    # character beside a date or a number (7<zero-width space>03/14/1962) can't hide it from check 4. Such a cell never
+    # counts as an amount, since one could have run a number into an amount (5125550134<zero-width space>.50), so
+    # every run of six or more digits in it is looked for, whatever follows it. A cell with such characters in more
+    # than MOST_CUTS places between two others fails.
+    n, cols, too_many, many_cols = 0, set(), 0, set()
+    for i, h in enumerate(rh):
+        if h not in oh:
+            continue
+        j, found = oh.index(h), set()
+        for r in body:
+            cell = r[i]
+            if len(cell) < 4:
+                continue
+            views = cut_views(cell)
+            if views is None:
+                too_many += 1
+                many_cols.add(h)
+                continue
+            for view, src in views:
+                for pat in HELD_PATTERNS:
+                    for m in pat.finditer(view):
+                        real = [src[p] for p in range(m.start(), m.end()) if src[p] >= 0]
+                        if real:
+                            found.add(cell[0][real[0]:real[-1] + 1].strip().lower())
+        found.discard('')
+        lengths = {len(f) for f in found}
+        bad = sum(1 for o in orows if j < len(o) and holds_any(o[j].lower(), found, lengths)) if found else 0
+        if bad:
+            n += bad
+            cols.add(h)
+    check('patterns: none beside a character that shows nothing in a kept raw cell, read both ways', n,
+          ', '.join(sorted(cols)))
+    check('patterns: no kept raw cell holds too many characters that show nothing to read', too_many,
+          ', '.join(sorted(many_cols)))
 
     # 5. columns that held dates in the raw file now hold a 4-digit year or nothing
     n, cols = 0, set()
@@ -295,7 +529,7 @@ def leak_check(name, data, deid_csv, record=None, seed=None, visit_map=None):
     n, cols = 0, []
     for j, h in enumerate(oh):
         vals = [o[j].strip() for o in orows if j < len(o) and o[j].strip()]
-        if len(vals) < 20 or AMOUNT_HDR.search(h):
+        if len(vals) < 20 or amount_header(h):
             continue
         idlike = [v for v in vals if re.fullmatch(r'[A-Za-z]{0,3}-?[0-9]{5,}', v) and not CODE_VALUE.match(v)]
         if len(idlike) >= 0.5 * len(vals) and len(set(idlike)) >= 0.3 * len(idlike):
@@ -328,14 +562,15 @@ def leak_check(name, data, deid_csv, record=None, seed=None, visit_map=None):
     words = set()
     for i in name_cols:
         for r in body:
-            words |= {w for w in re.findall(r'[a-z]{3,}', r[i][0].lower())}
+            for t in both_ways(r[i]):
+                words |= {w for w in re.findall(r'[a-z]{3,}', t.lower())}
     kept_words = {w for v in kept_vals for w in re.findall(r'[a-z]{3,}', v)}
     words -= kept_words
     n = 0
     if words:
-        for o in orows:
-            for cell in o:
-                if any(w in words for w in re.findall(r'[a-z]{3,}', TOKENS.sub(' ', cell).lower())):
+        for o, sp in zip(orows, spaced):
+            for cell, other in zip(o, sp):
+                if any(w in words for t in {cell, other} for w in re.findall(r'[a-z]{3,}', TOKENS.sub(' ', t).lower())):
                     n += 1
     check('names: no word from a removed name column appears (%s words checked)' % format(len(words), ','), n)
 
@@ -357,12 +592,17 @@ def leak_check(name, data, deid_csv, record=None, seed=None, visit_map=None):
         return out
     person_cols = [i for i, h in enumerate(rh) if name_column(h) and h not in kept_same]
     people = set()                                      # (words, whether two joining words together count)
+    too_cut = 0
     for r in every:
-        ws = frozenset(w for i in person_cols for w in name_parts(r[i][0]))
+        texts = [t for i in person_cols for t in both_ways(r[i])]
+        pieces = [cut_pieces(r[i]) for i in person_cols]
+        too_cut += sum(1 for ps in pieces if ps is None)
+        cut = frozenset(w for ps in pieces for p in ps or () for w in name_tokens(p) if w not in joins)
+        ws = frozenset(w for t in texts for w in name_parts(t)) | cut
         if len(ws) >= 2:
             people.add((ws, True))
         else:                                           # too few counted words (Van Zorvia): all its words, but two
-            ws = frozenset(w for i in person_cols for w in name_tokens(r[i][0]))     # joining words never pair
+            ws = frozenset(w for t in texts for w in name_tokens(t)) | cut     # joining words never pair
             if len(ws) >= 2:
                 people.add((ws, False))
     people = list(people)
@@ -370,18 +610,46 @@ def leak_check(name, data, deid_csv, record=None, seed=None, visit_map=None):
     for k, (ws, _) in enumerate(people):
         for w in ws:
             owner.setdefault(w, set()).add(k)
+    # A word of the copy that no kept cell of the raw file holds, read with those characters as spaces, could be two
+    # words of a name that taking one out from between them ran together (PriyaQuorvel), even where a name column
+    # holds the same two words run together the same way.
+    raw_words = {t for i, h in enumerate(rh) if h in kept_same for r in body for t in name_tokens(both_ways(r[i])[-1])}
+
+    def run_together(t):
+        """Whether t is two or more words of one row's names run together, not joining words alone."""
+        spelled = [{} for _ in range(len(t) + 1)]      # spelled[p]: {row: a word that isn't a joining word spells t[:p]}
+        for p in range(len(t) - 1):
+            if p and not spelled[p]:
+                continue
+            for q in range(p + 2, len(t) + 1):
+                rows = owner.get(t[p:q])
+                if not rows:
+                    continue
+                plain = t[p:q] not in joins
+                for k in (rows if not p else rows & spelled[p].keys()):
+                    before = spelled[p].get(k, False)
+                    if p and q == len(t):
+                        if plain or before or people[k][1]:
+                            return True
+                    elif q < len(t):
+                        spelled[q][k] = spelled[q].get(k, False) or plain or before
+        return False
     n = 0
-    for o in orows:
-        for cell in o:
+    for o, sp in zip(orows, spaced):
+        for cell, other in zip(o, sp):
+            tokens = name_tokens(cell)
             seen = {}
-            for w in name_tokens(cell):
+            for w in tokens | (name_tokens(other) if other != cell else set()):
                 for k in owner.get(w, ()):
                     seen.setdefault(k, set()).add(w)
-            # two counted words of one row's names in one cell, not two joining words alone under the fallback
-            if any(len(ws) >= 2 and (people[k][1] or ws - joins) for k, ws in seen.items()):
+            # two counted words of one row's names in one cell, read either way, not two joining words alone under the
+            # fallback, or such words run together
+            if any(len(ws) >= 2 and (people[k][1] or ws - joins) for k, ws in seen.items()) or \
+                    any(run_together(t) for t in tokens if t not in raw_words):
                 n += 1
     check('names: no full name from a raw column of names appears anywhere in the copy (%s names checked)'
           % format(len(people), ','), n)
+    check('names: no name cell holds too many characters that show nothing to read every way', too_cut)
 
     # 9. a kept payer cell that says self pay holds nothing more, such as a guarantor's name
     n, cols = 0, set()
@@ -409,12 +677,12 @@ def leak_check(name, data, deid_csv, record=None, seed=None, visit_map=None):
         same = (next(v for k, v in neutral.items() if k.endswith('-deidentified.csv')) == deid_csv and
                 next(v for k, v in neutral.items() if k.endswith('-deid-record.txt')) == record)
         check('file name: the copy and the record are the same whatever the raw file is called', 0 if same else 1)
-        # 11. the same whatever the first sheet is called
+        # 11. the same whatever the sheets are called
         if data[:2] == b'PK':
             other = di.run('export.xlsx', neutral_sheet(data), None, seed, visit_map)
             same = (next(v for k, v in other.items() if k.endswith('-deidentified.csv')) == deid_csv and
                     next(v for k, v in other.items() if k.endswith('-deid-record.txt')) == record)
-            check('sheet name: the copy and the record are the same whatever the first sheet is called', 0 if same else 1)
+            check('sheet name: the copy and the record are the same whatever the sheets are called', 0 if same else 1)
         else:
             check('sheet name: not an Excel file, so no sheet name', 0)
 
@@ -489,9 +757,9 @@ def process(p, f, seed=None, visit_map=None, linked=0):
         key = next(v for k, v in files.items() if k.endswith('-visit-code-key.csv'))
         passed, lines = leak_check(f.name, data, deid, rec, seed, visit_map)
         err = None
-    except di.NoHeaderRow as e:     # one of two fixed texts, which quote no cell
-        msg = di.NO_HEADER if str(e) == di.NO_HEADER else di.NO_HEADER_FOUND
-        passed, lines, err = False, ['FAIL  headers: %s' % msg], e
+    except di.Stopped as e:         # a fixed text, or one with a row number, which quotes no cell
+        passed, lines, err = False, ['FAIL  %s: %s' % ('headers' if isinstance(e, di.NoHeaderRow) else 'file',
+                                                       di.stop_text(e))], e
     except Exception as e:          # never print the exception text: a parser error can quote a cell
         passed, lines, err = False, ['FAIL  the de-identifier or the leak check stopped (%s)' % type(e).__name__], e
     months = period_months(stem)

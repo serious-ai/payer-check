@@ -130,7 +130,7 @@ ul.plain li{margin:0 0 10px}
 <div class="num">1</div>
 <div>
 <h3>Choose the report</h3>
-<p>A CSV or Excel (.xlsx) export straight from your billing system, as is. Title rows above the column headers are fine, and so are total and footer lines below the data, which are left out. For an Excel file, the first sheet is read. The saved files are named from a short list of report words (like cpt-payment-report), never from your file's name, which could hold a patient's name.</p>
+<p>A CSV or Excel (.xlsx) export straight from your billing system, as is. Title rows above the column headers are fine, and so are total and footer lines below the data, which are left out. For an Excel file, the first visible sheet is read. Characters that show nothing are taken out of every cell (control and format characters, such as a zero-width space or a soft hyphen, and the rest of what Unicode lists as default-ignorable), and other kinds of space read as a space. Taken out, such a character could run two words of a name together, or a date or a number into the word beside it, so every rule for kept cells and the name checks read each one both ways, as nothing and as a space. A word run into a name that way can be replaced with it, and a cell that held one is never let through as a plain amount, so a number run into an amount that way still gets the rules. A CSV that isn't UTF-8 is read as Windows-1252, so its curly quotes, dashes and symbols stay what they are. The saved files are named from a short list of report words (like cpt-payment-report), never from your file's name, which could hold a patient's name.</p>
 <div class="row">
 <label class="pick btn" for="report-file">Choose the report</label><input id="report-file" type="file" accept=".csv,.xlsx,.txt,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet">
 </div>
@@ -172,13 +172,14 @@ ul.plain li{margin:0 0 10px}
 <p class="eyebrow">What it does</p>
 <h2>Safe Harbor, column by column</h2>
 <ul class="plain">
-<li><b>The header row has to be real.</b> If the file was saved without its row of column names, the first patient's line would become the headers, so the page stops when that row holds a date, a long number, a phone number, a street address or a comma beside a word no header uses (a Last, First name), repeats a value from the lines below it, or has no word that names a column (Date, Amt, Payer, Code). Export with the header row on.</li>
+<li><b>The header row has to be real.</b> If the file was saved without its row of column names, the first patient's line would become the headers, so the page stops when that row holds a date, a long number, a phone number, a street address or a comma beside a word no header uses (a Last, First name), repeats a value from the lines below it, or has too few words that name a column (Date, Amt, Payer, Code). Export with the header row on.</li>
+<li><b>Every line has to fit under the header row.</b> A CSV line with more filled cells than the header row stops the page, since a comma inside a name or note without quotes around it would shift the rest of that line under the wrong column names. A copy of the header row printed again further down is left out, and the record counts it. This can't catch every line a stray comma shifts, so look over the copy before sending it.</li>
 <li><b>Total and footer lines</b> are left out: a line that fills fewer than half of the columns most lines fill, like a grand total or a printed-by line, and any line with only one cell filled. A real line with few cells filled can be left out too, so check the count the record gives before sending.</li>
 <li><b>Account, encounter, claim and member numbers</b> become random codes. A code isn't made from anything about the patient, and the same number always gets the same code, so lines from one visit stay together.</li>
 <li><b>Every date</b> becomes its year. When a report has a service date and a payment date, the days between them are worked out first and added as a column.</li>
 <li><b>Names, addresses, phone numbers and birth dates</b> are dropped, and so is another person named beside a payer word, like Insurance Guarantor or Ins Insured. Ages over 89 show as 90+.</li>
 <li><b>Free text</b> is dropped: notes, comments, memos, messages, summaries, reasons, descriptions, remarks, responses, actions and info, whoever's column they sit in (Provider Comments, Insurance Notes, CPT Description and Payer Response too), a bare Plan column, which can be a care plan, and a payment plan. Insurance Plan, Plan Name and Primary Plan stay, and so does a column of reason or remark codes, like Reason Code or Rsn Cds/Remarks, with every word in it that isn't shaped like a code (CO-16, N290, MA130) removed, so a note or a name typed beside a code goes, and in a cell that had other words, bare numbers go too (a date written 3 14 62, an age). Initials that happen to match a group code (CO, PR, OA, PI, CR) stay. A column whose cells read as typed sentences in lowercase drops too, however short the report. A column it doesn't otherwise recognize stays when every filled cell is yes, no, y, n, true, false, open or closed, like Still open?, since a flag says nothing about who the patient is. A status column stays too when every filled cell is a few words from a fixed list, with at least one word that isn't on the US Census name lists, like Open Balance, Not in Ins Aging or Partially Paid, or a fixed phrase like On Hold, Past Due, N/A or Zero Balance. Words that can be names, like In, Due or Balance, never make a cell alone, and a yes or no beside status words drops the column. So does any other word, a number or a date in a single cell.</li>
-<li><b>Amounts, codes, payer and provider names</b> stay. Any date, phone number, email or long number typed inside them is replaced, and in a payer column a street address with a house number and a street word (1234 Elm Street) or a PO box becomes [address]. Up to six capitalized words after a person label, like Patient: or Signature: Jane M. Doe, become [name], and so do two words of a name from the file's name columns, from any row. A joining word like de or van counts only at the end of its part of a name, but when a name has too few other words (Van Zorvia) all its words count, so a joining word beside it goes too (Zorvia Van Lines becomes [name] [name] Lines). A name column that holds an organization hides its words in payer cells too, so check the payer column. City, state and ZIP after an address, other address shapes, and an address in any kept column other than a payer column stay. On the hands-off scrub, one with a street word spelled out in full (Street, Avenue) in such a column stops the run. A payer cell that says self pay and holds more words, like a guarantor's name, becomes Self pay, while Self Funded, Self-Insured and Self Administered plans stay. Any other name typed into a kept column isn't caught, so check a payer, provider or other kept column that might hold a patient's name before sending.</li>
+<li><b>Amounts, codes, payer and provider names</b> stay. A date, phone number, email or long number typed inside them is replaced, though not every way of writing a date is caught, and a number after a month word that can't be a day or a year (OCT 92134) stays. In a payer column a street address with a house number and a street word (1234 Elm Street) or a PO box becomes [address]. Up to six capitalized words after a person label, like Patient: or Signature: Jane M. Doe, become [name], and so do two words of a name from the file's name columns, from any row. A joining word like de or van counts only at the end of its part of a name, but when a name has too few other words (Van Zorvia) all its words count, so a joining word beside it goes too (Zorvia Van Lines becomes [name] [name] Lines). A name column that holds an organization hides its words in payer cells too, so check the payer column. City, state and ZIP after an address, other address shapes, and an address in any kept column other than a payer column stay. On the hands-off scrub, one with a street word spelled out in full (Street, Avenue) in such a column stops the run. A payer cell that says self pay and holds more words, like a guarantor's name, becomes Self pay, while Self Funded, Self-Insured and Self Administered plans stay. Any other name typed into a kept column isn't caught, so check a payer, provider or other kept column that might hold a patient's name before sending.</li>
 <li><b>Columns it doesn't recognize</b> are dropped too, and the record names every dropped column. If you keep one of them by hand, numbers of 4 or 5 digits in it (a ZIP code, a short account number) become [number] unless they're written as an amount, and it's checked for names. When the file has a column of names (the patient's, or a guarantor's or relative's), each word of every name in it, from any row, becomes [name], in any alphabet. A capitalized full name (Jane Doe, J. Doe, Dr. Doe) becomes [name] too, and so does any other word with a capital in it, except the first word of a sentence when only its first letter is a capital. A column named for a payer or a code and its description, like Payer Desc, keeps its capitalized words. The record says which checks ran and counts what was replaced. A name in lowercase, a single name that opens a sentence, or a name in a script without capitals can still get through, so read the column before sending it.</li>
 </ul>
 <p>No AI runs here, only plain rules anyone can read in this page's code. One part stays with you: before sending, make sure nobody at the practice knows of a way the remaining details (a rare procedure, a very small payer) could point to a particular patient.</p>
@@ -198,7 +199,7 @@ ul.plain li{margin:0 0 10px}
    requires byte-identical output, and fails the build on any network request from this page. */
 (function () {
   'use strict';
-  var VERSION = '0.5.1';
+  var VERSION = '0.5.2';
 
   /* ---------- header words ---------- */
   function W(s) { var o = Object.create(null); s.split(' ').forEach(function (w) { o[w] = 1; }); return o; }
@@ -297,8 +298,20 @@ ul.plain li{margin:0 0 10px}
   var NUMBER = /^-?\$?[0-9,]*\.?[0-9]+$/;
   var AMOUNT_LIKE = /^-?\$?[0-9,]*\.[0-9]+$|^-?\$[0-9,]+$|^-?[0-9]{1,3}(?:,[0-9]{3})+$|^-?[0-9]{1,5}$/;
   var MON = '(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\\.?';
-  var DATES_IN_TEXT = '\\b' + MON + ' [0-9]{1,2}(?:st|nd|rd|th)?,? [0-9]{4}\\b' +
-    '|\\b[0-9]{1,2}[- ]' + MON + '[- ,]+(?:[0-9]{4}|[0-9]{2})\\b' +
+  var MONX = '(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)(?![a-z])\\.?';
+  var DATES_IN_TEXT = '(?<![a-z])' + MONX + '[-/., ]{0,2}(?:(?:19|20)[0-9]{2}|(?:0?[1-9]|[12][0-9]|3[01])(?:st|nd|rd|th)?' +
+    '(?:[-/., ]{1,2}[0-9]{2}|[-/., ]{0,2}(?:19|20)[0-9]{2})?)(?![0-9])' +   /* a day from 1 to 31 or a year, so a code after a month word stays (Oct 92134) */
+    '|(?<![-a-z0-9])[0-9]{1,2}(?:st|nd|rd|th)?(?: of)?[-/., ]{0,2}' + MONX + '(?:[-/., ]{0,2}(?:[0-9]{4}|[0-9]{2})(?![0-9]))?' +
+    '|(?<![0-9a-z])(?:19|20)[0-9]{2}[-/., ]{0,2}' + MONX + '(?:[-/., ]{0,2}[0-9]{1,2}(?![0-9]))?' +
+    '|(?<![0-9a-z])(?:[0-9]{1,2}_[0-9]{1,2}_(?:19|20)[0-9]{2}|(?:19|20)[0-9]{2}_[0-9]{1,2}_[0-9]{1,2})(?![0-9a-z])' +
+    '|\\b(?:19|20)[0-9]{2} [0-9]{1,2} [0-9]{1,2}\\b' +
+    '|\\b' + MON + ' [0-9]{1,2}(?:st|nd|rd|th)?,? [0-9]{4}\\b' +
+    '|\\b[0-9]{1,2}(?:st|nd|rd|th)?[- ]' + MON + '[- ,]+(?:[0-9]{4}|[0-9]{2})\\b' +
+    '|\\b[0-9]{1,2}' + MON + '(?:[0-9]{4}|[0-9]{2})\\b' +
+    '|\\b' + MON + '-[0-9]{1,2}-(?:[0-9]{4}|[0-9]{2})\\b' +
+    '|\\b[0-9]{1,2}\\.[0-9]{1,2}\\.(?:19|20)[0-9]{2}\\b|\\b[0-9]{1,2} [0-9]{1,2} (?:19|20)[0-9]{2}\\b' +
+    '|\\b(?:19|20)[0-9]{2}\\.[0-9]{1,2}\\.[0-9]{1,2}\\b' +
+    '|(?<![0-9.])(?:0?[1-9]|[12][0-9]|3[01])[-/.](?:0?[1-9]|[12][0-9]|3[01])[-/.](?:[0-9]{4}|[0-9]{2})(?![0-9]|\\.[0-9])' +
     '|\\b[0-9]{1,2}[/-][0-9]{1,2}[/-](?:[0-9]{4}|[0-9]{2})\\b' +
     '|\\b[0-9]{4}[/-][0-9]{1,2}[/-][0-9]{1,2}\\b' +
     '|\\b' + MON + ' [0-9]{1,2}(?:st|nd|rd|th)?\\b' +
@@ -312,7 +325,7 @@ ul.plain li{margin:0 0 10px}
     [/\b[0-9]{1,6}(?:-?[A-Za-z](?![A-Za-z])|[ \t]+1\/2)?(?:[ \t]+(?:[NSEW]|NE|NW|SE|SW)\.?)?(?:[ \t]+[A-Za-z0-9][A-Za-z0-9'.\-]*){1,4}?[ \t]+(?:street|st|avenue|ave|road|rd|boulevard|blvd|drive|dr|lane|ln|way|court|ct|place|pl|parkway|pkwy|highway|hwy|circle|cir|terrace|ter|trail|trl|loop|plaza|plz|square|sq)\b\.?(?:[ \t,]+(?:apt|apartment|unit|suite|ste|#)\.?[ \t]*[A-Za-z0-9\-]+)?|\b(?:P\.?[ \t]*O\.?|Post[ \t]+Office)[ \t]+Box[ \t]+[0-9]+\b/gi, '[address]', 'street addresses'],
     [new RegExp(DATES_IN_TEXT, 'gi'), '[date]', 'dates'],
     [/\b[0-9]{1,3}(?:\.[0-9]{1,3}){3}\b/g, '[number]', 'IP addresses'],
-    [/\b[0-9]{6,}\b/g, '[number]', 'long numbers']];
+    [/(?<![0-9])[0-9]{6,}(?![0-9])/g, '[number]', 'long numbers']];   /* beside letters too (M1234567) */
   var LETTER = 'A-Za-z\\u00C0-\\u00D6\\u00D8-\\u00F6\\u00F8-\\u024F';            /* the Latin alphabet, accents included */
   var UPPER = 'A-Z\\u00C0-\\u00D6\\u00D8-\\u00DE\\u0100-\\u024F', LOWER = 'a-z\\u00DF-\\u00F6\\u00F8-\\u00FF\\u0100-\\u024F';
   var PART = '[' + UPPER + '][' + LOWER + ']+(?:[' + UPPER + '][' + LOWER + ']+)?';           /* Doe, McDoe, DeShawn */
@@ -392,12 +405,48 @@ ul.plain li{margin:0 0 10px}
   }
 
   /* ---------- readers: rows of [text, day or null] ---------- */
+  /* A CSV that isn't UTF-8 or UTF-16 is read as Windows-1252, the character set Windows programs save in, so its curly
+     quotes, dashes and bullets (bytes 0x80 to 0x9F) read as the punctuation they are and still part two words. The five
+     bytes that set leaves unused read as the control characters at those places, as a browser reads them. */
+  var WINDOWS_1252 = '\u20ac\x81\u201a\u0192\u201e\u2026\u2020\u2021\u02c6\u2030\u0160\u2039\u0152\x8d\u017d\x8f\x90\u2018\u2019\u201c\u201d\u2022\u2013\u2014\u02dc\u2122\u0161\u203a\u0153\x9d\u017e\u0178';
   function decode(u8) {
+    if ((u8[0] === 0xFF && u8[1] === 0xFE) || (u8[0] === 0xFE && u8[1] === 0xFF)) {   /* UTF-16 with its byte order mark */
+      try { return new TextDecoder(u8[0] === 0xFF ? 'utf-16le' : 'utf-16be', { fatal: true }).decode(u8); } catch (e) { throw new Error(UNREADABLE); }
+    }
     try { return new TextDecoder('utf-8', { fatal: true }).decode(u8); } catch (e) {
-      var s = ''; for (var i = 0; i < u8.length; i++) s += String.fromCharCode(u8[i]); return s;
+      var s = ''; for (var i = 0; i < u8.length; i++) s += u8[i] >= 0x80 && u8[i] < 0xA0 ? WINDOWS_1252[u8[i] - 0x80] : String.fromCharCode(u8[i]); return s;
     }
   }
   /* The same reading as Python's csv module (excel dialect). */
+  /* Characters that show nothing are taken out of every cell, so one inside a name can't hide it from the name checks:
+     control characters other than tab and line breaks, format characters (a zero-width space, a soft hyphen, a direction
+     mark, a byte order mark) and the rest of what Unicode lists as default-ignorable (variation selectors, fillers, tags).
+     Other kinds of space read as a space. */
+  var HIDDEN_CHARS = /[\x00-\x08\x0e-\x1b\x7f-\x84\x86-\x9f\u00ad\u034f\u0600-\u0605\u061c\u06dd\u070f\u0890\u0891\u08e2\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u202a-\u202e\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufffb\u{110bd}\u{110cd}\u{13430}-\u{1343f}\u{1bca0}-\u{1bca3}\u{1d173}-\u{1d17a}\u{e0000}-\u{e0fff}]/gu;
+  var ODD_SPACES = /[\x0b\x0c\x1c-\x1f\x85\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]/g;
+  function clean(v) { return v.replace(HIDDEN_CHARS, '').replace(ODD_SPACES, ' '); }
+  /* The offsets in clean(v) where clean took characters that show nothing out from between two characters that
+     aren't spaces. Such a character can sit inside a word or a number or between two, so the rules for kept cells and
+     the name checks read the cell both ways (see readings). */
+  var HIDDEN_RUN = new RegExp(HIDDEN_CHARS.source + '+', 'u'), LETTER_END = /[\p{L}\p{M}]$/u, LETTER_START = /^[\p{L}\p{M}]/u;
+  var SPACE_END = new RegExp('(?:[ \\t\\n\\r]|' + ODD_SPACES.source + ')$'), SPACE_START = new RegExp('^(?:[ \\t\\n\\r]|' + ODD_SPACES.source + ')');
+  function hiddenBreaks(v) {
+    var parts = v.split(HIDDEN_RUN), out = [], at = 0;
+    for (var k = 0; k + 1 < parts.length; k++) {
+      at += parts[k].length;
+      if (parts[k] && parts[k + 1] && !SPACE_END.test(parts[k]) && !SPACE_START.test(parts[k + 1])) out.push(at);
+    }
+    return out;
+  }
+  /* The breaks that sit between two letters of text, the ones that can run two words of a name together. */
+  function letterBreaks(text, breaks) {
+    return breaks.filter(function (b) { return LETTER_END.test(text.slice(Math.max(0, b - 2), b)) && LETTER_START.test(text.slice(b, b + 2)); });
+  }
+
+  /* A value as it is coded: trimmed, and a whole number without a trailing .0, so 12345 from one export and 12345.0
+     from a copy saved by another program get one code. */
+  function codeValue(v) { v = v.trim(); return /^-?[0-9]+[.]0$/.test(v) ? v.split('.')[0] : v; }
+
   function readCsv(u8) {
     var t = decode(u8), rows = [], row = [], f = '', st = 'rec', i = 0, c;
     function endRow() { rows.push(row); row = []; st = 'rec'; if (c === '\r' && t[i + 1] === '\n') i++; }
@@ -445,7 +494,11 @@ ul.plain li{margin:0 0 10px}
       }
     };
   }
-  function xml(text) { return new DOMParser().parseFromString(text, 'application/xml'); }
+  function xml(text) {
+    var doc = new DOMParser().parseFromString(text, 'application/xml');
+    if (doc.getElementsByTagName('parsererror').length) throw new Error(UNREADABLE);
+    return doc;
+  }
   function all(node, name) { return [].slice.call(node.getElementsByTagNameNS('*', name)); }
   function kids(node, name) { return [].filter.call(node.children, function (c) { return c.localName === name; }); }
   function richText(el) {
@@ -473,7 +526,8 @@ ul.plain li{margin:0 0 10px}
     return Promise.all([z.read('xl/workbook.xml'), z.read('xl/_rels/workbook.xml.rels'), get('xl/sharedStrings.xml'), get('xl/styles.xml')]).then(function (parts) {
       var wb = xml(parts[0]), epoch = Math.round(Date.UTC(1899, 11, 30) / 864e5);
       all(wb, 'workbookPr').forEach(function (el) { var v = el.getAttribute('date1904'); if (v === '1' || v === 'true') epoch = Math.round(Date.UTC(1904, 0, 1) / 864e5); });
-      var sheet = all(wb, 'sheet')[0], rid = [].filter.call(sheet.attributes, function (a) { return a.localName === 'id'; })[0].value;
+      var sheets = all(wb, 'sheet'), shown = sheets.filter(function (el) { var st = el.getAttribute('state'); return st !== 'hidden' && st !== 'veryHidden'; });
+      var sheet = (shown.length ? shown : sheets)[0], rid = [].filter.call(sheet.attributes, function (a) { return a.localName === 'id'; })[0].value;   /* the first one shown */
       var target = all(xml(parts[1]), 'Relationship').filter(function (r) { return r.getAttribute('Id') === rid; })[0].getAttribute('Target');
       var path = target.charAt(0) === '/' ? target.replace(/^\/+/, '') : 'xl/' + target;
       var strings = parts[2] ? [].filter.call(xml(parts[2]).documentElement.children, function () { return true; }).map(richText) : [];
@@ -492,16 +546,21 @@ ul.plain li{margin:0 0 10px}
         var rows = all(xml(sheetXml), 'row').map(function (row) {
           var out = [], nxt = 0;
           kids(row, 'c').forEach(function (c) {
-            var r = c.getAttribute('r'), i = r ? colIndex(r) : nxt, t = c.getAttribute('t'), s = parseInt(c.getAttribute('s') || '0', 10), val;
+            var r = (c.getAttribute('r') || '').toUpperCase(), i = /^[A-Z]/.test(r) ? colIndex(r) : nxt, t = c.getAttribute('t'), s = parseInt(c.getAttribute('s') || '0', 10), val;
+            if (i > 16383) throw new Error(UNREADABLE);   /* past column XFD, the last one Excel has */
             nxt = i + 1;
             var vEl = kids(c, 'v')[0], v = vEl ? vEl.textContent : '';
-            if (t === 's') val = [v !== '' ? strings[parseInt(v, 10)] : '', null];
+            if (t === 's') {
+              if (v !== '' && !(/^[0-9]+$/.test(v) && Number(v) < strings.length)) throw new Error(UNREADABLE);
+              val = [v !== '' ? strings[Number(v)] : '', null];
+            }
             else if (t === 'inlineStr') { var is = kids(c, 'is')[0]; val = [is ? richText(is) : '', null]; }
             else if ((t === null || t === 'n') && s < dateStyles.length && dateStyles[s] && serialOk(v)) val = [v, epoch + Math.floor(parseFloat(v))];
             else if (t === 'b') val = [v === '1' ? 'TRUE' : 'FALSE', null];
+            else if ((t === null || t === 'n') && /^-?[0-9]+[.]0$/.test(v)) val = [v.split('.')[0], null];   /* a whole number written 99214.0 reads as 99214 */
             else val = [v, null];
-            while (out.length < i) out.push(['', null]);
-            out.push(val);
+            while (out.length <= i) out.push(['', null]);
+            out[i] = val;   /* by its column letter, wherever it sits in the row */
           });
           return out;
         });
@@ -532,15 +591,24 @@ ul.plain li{margin:0 0 10px}
   function isBlank(c) { return c[0].trim() === '' && c[1] === null; }
   /* The row taken as the column headers reads as a line of data. Its message quotes no cell. */
   var NO_HEADER = "the first full row doesn't read as column names (it holds a date, a long number, a name or a value " +
-    "repeated below it, or no word such as Date, Amt, Payer or Code). If the file has no header row, add a row " +
-    "of column names above the first line and run it again";
-  /* A word that names a column. A real export's header row holds at least one; a patient's line rarely does. */
+    "repeated below it, or too few words that name a column, such as Date, Amt, Payer or Code). If the file " +
+    "has no header row, add a row of column names above the first line and run it again. If it has one, " +
+    "rename a few of its columns with words like those and run it again";
+  var NO_ROWS = 'the file has no rows';
+  var UNREADABLE = "the file couldn't be read as an Excel (.xlsx) or CSV file. It may be damaged, password-protected or " +
+    "saved in another format: open it in Excel, save it again as .xlsx or .csv, and run it again";
+  function extraCells(row) {
+    return 'row ' + row + ' of the file has more cells than the header row, so its values may sit under the wrong column ' +
+      'names (a comma inside a name or note needs quotes around the value). Export or save the file again and run it again';
+  }
+  /* A word that names a column. A real export's header row holds several; a patient's line rarely does. */
   var HEADER_WORDS = W('amt amount amounts date dates dt dos name nm payer payers payor cpt hcpcs code codes cd cds desc descr ' +
     'description charges payments adjustments procedures visits ' +
     'id num number nbr enc encounter acct account type status bal balance qty units unit dx diag diagnosis ' +
     'pos modifier mod svc service proc procedure ins insurance carrier patient pt mrn claim tran transaction ' +
     'rendering referring prov provider loc location facility dept remark remarks reason rsn price fee charge ' +
-    'chg allowed alwd aprv adj ded copay coins dob ssn phone address city zip email sex gender age');
+    'chg allowed alwd aprv adj ded copay coins dob ssn phone address city zip email sex gender age ' +
+    'notes note comment comments memo contact responsible relationship language activity');
   var PERSONAL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}|(?:^|[^0-9])[0-9]{3}-[0-9]{2}-[0-9]{4}(?![0-9])|(?:\([0-9]{3}\) ?|(?:^|[^0-9])[0-9]{3}[-. ])[0-9]{3}[-. ][0-9]{4}(?![0-9])/;
   var NAME_PARTS = W('primary secondary tertiary state st suffix gender sex seq sequence other');   /* Payer Name, Primary */
   var HEADER_STREET = new RegExp(INLINE.filter(function (p) { return p[2] === 'street addresses'; })[0][0].source, 'i');   /* short street words too */
@@ -563,21 +631,22 @@ ul.plain li{margin:0 0 10px}
   /* True when the row taken as the column headers reads as a patient's line: a cell holding a date in any written
      shape, five or more digits in a row, an email, phone, Social Security number or street address shape, or a comma or semicolon
      with a word no header rule knows (Last, First and City, State Zip are headers; Day, Priya is not); a
-     cell whose value turns up again in its own column below (a header repeated on each page doesn't count); or no
-     cell holding a word that names a column (HEADER_WORDS). */
+     cell whose value turns up again in its own column below (a header repeated on each page doesn't count); or fewer
+     than two of its cells, or fewer than half of those with a letter in them, holding a word that names a column
+     (HEADER_WORDS), since a patient's line can hold one such word, like claim, among names and plan names. */
   function dataLike(rows, h) {
     var head = trimmed(rows[h]), joined = head.join('\u0000');
     var below = rows.slice(h + 1).filter(function (r) { var t = trimmed(r); return t.length !== head.length || t.join('\u0000') !== joined; });
-    var named = false;
+    var named = 0;
     for (var i = 0; i < head.length; i++) {
       var v = head[i];
       if (!v) continue;
       if (parseDate([v, null]) !== null || HEADER_DATE.test(v) || /[0-9]{5}/.test(v) || PERSONAL.test(v) || HEADER_STREET.test(v) ||
           (/[,;]/.test(v) && oddWords(v)) ||
           below.some(function (r) { return i < r.length && r[i][0].trim() === v; })) return true;
-      if (hits(tokens(v), HEADER_WORDS).length) named = true;
+      if (hits(tokens(v), HEADER_WORDS).length) named++;
     }
-    return !named;
+    return named < 2 || 2 * named < head.filter(function (x) { return /\p{L}/u.test(x); }).length;
   }
   function findHeader(rows) {
     var counts = rows.slice(0, 200).map(function (r) { return r.filter(function (c) { return !isBlank(c); }).length; });
@@ -655,28 +724,35 @@ ul.plain li{margin:0 0 10px}
     if (row.filter(function (c) { return !isBlank(c); }).length <= 1) return false;
     return 2 * main.filter(function (i) { return !isBlank(row[i]); }).length >= main.length;
   }
-  /* A self-pay payer cell with more words than self pay (SELF PAY, a guarantor's name) becomes Self pay. */
-  function selfPay(text, counts) {
-    var ws = wordsOf(text);
-    var alone = ws.filter(function (w, k) { return SELF_PAY[w] && !(k + 1 < ws.length && SELF_FUNDED[ws[k + 1]]); });
-    if (!(alone.length || (hits(ws, SELF_PAY_WHO).length && hits(ws, SELF_PAY_PAYS).length))) return text;
-    if (ws.every(function (w) { return SELF_PAY_OK[w]; }) && !/[0-9]/.test(text)) return text;
-    var k = 'self-pay payer cells with more words than self pay';
-    counts[k] = (counts[k] || 0) + 1;
-    return 'Self pay';
+  /* A self-pay payer cell with more words than self pay (SELF PAY, a guarantor's name) becomes Self pay, and so does
+     one where any of also says so: the cell's other readings as it was read, where characters that show nothing were
+     taken out from between two letters (CASH<zero-width space>DOE). */
+  function selfPay(text, counts, also) {
+    var texts = [text].concat(also || []);
+    for (var t = 0; t < texts.length; t++) {
+      var ws = wordsOf(texts[t]);
+      var alone = ws.filter(function (w, k) { return SELF_PAY[w] && !(k + 1 < ws.length && SELF_FUNDED[ws[k + 1]]); });
+      if (!(alone.length || (hits(ws, SELF_PAY_WHO).length && hits(ws, SELF_PAY_PAYS).length))) continue;
+      if (ws.every(function (w) { return SELF_PAY_OK[w]; }) && !/[0-9]/.test(texts[t])) continue;
+      var k = 'self-pay payer cells with more words than self pay';
+      counts[k] = (counts[k] || 0) + 1;
+      return 'Self pay';
+    }
+    return text;
   }
-  /* Every word of two or more letters with a capital in it becomes [name], except a sentence's first word when
-     only its first letter is a capital (Paid as billed). */
-  function capitals(text, hide) {
-    var at = 0, first = true;
-    return text.replace(NAME_WORD, function (w, offset) {
-      if (/[.!?\n]/.test(text.slice(at, offset))) first = true;
+  /* Where each word of two or more letters with a capital in it sits, except a sentence's first word when only its
+     first letter is a capital (Paid as billed). Each becomes [name]. */
+  function capitalSpans(text) {
+    var out = [], at = 0, first = true, m, re = new RegExp(NAME_WORD.source, 'gu');
+    while ((m = re.exec(text)) !== null) {
+      var w = m[0];
+      if (/[.!?\n]/.test(text.slice(at, m.index))) first = true;
       var letters = Array.from(w.normalize('NFC')), rest = letters.slice(1).join('');
       var title = letters.length > 0 && rest === rest.toLowerCase();
-      var out = letters.length >= 2 && w !== w.toLowerCase() && !(first && title) ? hide() : w;
-      at = offset + w.length; first = false;
-      return out;
-    });
+      if (letters.length >= 2 && w !== w.toLowerCase() && !(first && title)) out.push([m.index, m.index + w.length]);
+      at = m.index + w.length; first = false;
+    }
+    return out;
   }
   /* Two counted words of one row's names from the file's name columns, side by side or with one middle name
      between (and only spaces, commas, periods, hyphens, apostrophes or initials otherwise), become [name]. A second
@@ -695,55 +771,174 @@ ul.plain li{margin:0 0 10px}
     });
     return out;
   }
-  function fullNames(text, pairs, counts) {
+  var NAME_GAP = /^[ \t,.'\-\u2010-\u2015\u2018\u2019]*$/;   /* with dashes and curly apostrophes */
+  /* Where fullNames finds a name in text: the start and end of each word it hides, in order. */
+  function nameSpans(text, pairs) {
     var every = [], m, re = new RegExp(NAME_WORD.source, 'gu');
     while ((m = re.exec(text)) !== null) if (len(key(m[0])) >= 2) every.push({ s: m.index, e: m.index + m[0].length, w: m[0] });
-    var hit = {}, n = 0;
+    var hit = {};
     [every, every.filter(function (x) { return !CONNECTORS[key(x.w)]; })].forEach(function (ms) {
       for (var k = 0; k < ms.length; k++) {
         for (var j = k + 1; j < k + 3 && j < ms.length; j++) {   /* side by side, or with one middle name between */
           var a = ms[k], b = ms[j];
-          if (pairs[key(a.w) + '\u0000' + key(b.w)] && /^[ \t,.'\-]*$/.test(text.slice(a.e, b.s).replace(NAME_WORD, ''))) {
-            if (!hit[a.s]) { hit[a.s] = 1; n++; }
-            if (!hit[b.s]) { hit[b.s] = 1; n++; }
-          }
+          if (pairs[key(a.w) + '\u0000' + key(b.w)] && NAME_GAP.test(text.slice(a.e, b.s).replace(NAME_WORD, ''))) { hit[a.s] = a.e; hit[b.s] = b.e; }
         }
       }
     });
-    if (!n) return text;
-    counts.names = (counts.names || 0) + n;
+    return Object.keys(hit).map(Number).sort(function (x, y) { return x - y; }).map(function (x) { return [x, hit[x]]; });
+  }
+  function fullNames(text, pairs, counts) {
+    var spans = nameSpans(text, pairs);
+    if (!spans.length) return text;
+    counts.names = (counts.names || 0) + spans.length;
     var out = '', at = 0;
-    every.forEach(function (x) { if (hit[x.s]) { out += text.slice(at, x.s) + '[name]'; at = x.e; } });
+    spans.forEach(function (x) { out += text.slice(at, x[0]) + '[name]'; at = x[1]; });
     return out + text.slice(at);
   }
-  function scrub(cell, counts, amounts, names, runs, short, streets) {
-    var text = cell[0];
-    if (cell[1] !== null) { counts.dates = (counts.dates || 0) + 1; return '[date]'; }
-    if (!short && (AMOUNT_LIKE.test(text.trim()) || (amounts && NUMBER.test(text.trim())))) return text;
-    INLINE.forEach(function (p) {
-      if (p[2] === 'street addresses' && !streets) return;   /* a code, provider or place cell keeps CT, DR or St */
-      var n = 0;
-      text = text.replace(p[0], function () { n++; return p[1]; });
-      if (n) counts[p[2]] = (counts[p[2]] || 0) + n;
-    });
-    var l = 0;
-    text = text.replace(LABELED, function (m, label) { l++; return label + '[name]'; });
-    if (l) counts['labeled names'] = (counts['labeled names'] || 0) + l;
-    if (short) {
-      var s = 0;
-      text = text.replace(SHORT_NUMBER, function (m, before) { s++; return before + '[number]'; });
-      if (s) counts['numbers of 4 or 5 digits'] = (counts['numbers of 4 or 5 digits'] || 0) + s;
-    }
-    if (names) {
-      var k = 0, hide = function () { k++; return '[name]'; };
-      text = text.replace(NAME_WORD, function (w) { return names[key(w)] ? hide() : w; });
-      if (runs) {
-        text = text.replace(NAME_RUN, function (m, before) { k++; return before + '[name]'; });
-        text = capitals(text, hide);
+  /* text with a space put in at each of the offsets spaces (in order), and, for each character of the result, that
+     character's offset in text (-1 for a space put in). */
+  function readAt(text, spaces) {
+    var s = '', src = [], at = 0, p;
+    spaces.forEach(function (b) { s += text.slice(at, b) + ' '; for (p = at; p < b; p++) src.push(p); src.push(-1); at = b; });
+    s += text.slice(at);
+    for (p = at; p < text.length; p++) src.push(p);
+    return [s, src];
+  }
+  /* The ways to read a cell's text where characters that show nothing were taken out (breaks, from hiddenBreaks):
+     each one read as nothing, as inside a word or a number, or as a space, as between two. Every combination when a
+     cell has up to four, otherwise all as nothing or all as spaces. Each reading is a pair from readAt. The first is
+     text as it is. */
+  function readings(text, breaks) {
+    var picks = [];
+    if (breaks.length <= 4) {
+      for (var mask = 0; mask < (1 << breaks.length); mask++) picks.push(breaks.filter(function (b, k) { return (mask >> k) & 1; }));
+    } else picks = [[], breaks.slice()];
+    return picks.map(function (pick) { return readAt(text, pick); });
+  }
+  /* The offsets among breaks to read as spaces so that as many letters of each word of text as can be fall in words
+     of the file's names, so a cell with many characters that show nothing, inside two names and between them, still
+     reads as two names. A tie parts a word fewer times or, with most, into more words of names first (DE LA ZORVIA
+     rather than DE LAZORVIA, where the file's names hold both). A word with more than MOST_BREAKS is left as it is,
+     since the cost grows with their cube. */
+  var MOST_BREAKS = 32;
+  function nameReading(text, breaks, names, most) {
+    var out = [], m, re = new RegExp(NAME_WORD.source, 'gu');
+    while ((m = re.exec(text)) !== null) {
+      var a = m.index, e = a + m[0].length;
+      var points = [a].concat(breaks.filter(function (b) { return a < b && b < e; }), [e]);
+      if (points.length === 2 || points.length > MOST_BREAKS + 2) continue;
+      var best = [[0, 0, 0, []]];   /* for each start of the word: letters, words, -parts, offsets */
+      for (var j = 1; j < points.length; j++) {
+        best.push(null);
+        for (var i = 0; i < j; i++) {
+          var piece = text.slice(points[i], points[j]), w = key(piece), hit = len(w) >= 2 && !!names[w];
+          var score = [best[i][0] + (hit ? len(piece) : 0), best[i][1] + (hit && most ? 1 : 0), best[i][2] - (i ? 1 : 0), best[i][3].concat(i ? [points[i]] : [])];
+          if (best[j] === null || score[0] > best[j][0] || (score[0] === best[j][0] && (score[1] > best[j][1] || (score[1] === best[j][1] && score[2] > best[j][2])))) best[j] = score;
+        }
       }
-      if (k) counts.names = (counts.names || 0) + k;
+      out = out.concat(best[points.length - 1][3]);
     }
-    return text;
+    return out;
+  }
+  function cellTexts(cell) { return cell.length < 3 ? [cell[0]] : readings(cell[0], letterBreaks(cell[0], cell[2])).map(function (x) { return x[0]; }); }
+  /* A kept cell's text, after scrub, where characters that show nothing were taken out (at breaks), looked at in the
+     other readings of those between two letters and in the two nameReading gives, so a name that only such characters
+     joined or split is still found. A name found in any reading becomes [name]: with single (a column kept by hand) any
+     word of a name, otherwise two words of one row's names, as fullNames finds them. */
+  function hiddenNames(text, breaks, pairs, names, single, counts) {
+    breaks = letterBreaks(text, breaks);
+    if (!breaks.length) return text;
+    var marked = {}, any = false;
+    var views = readings(text, breaks).slice(1).concat([false, true].map(function (most) { return readAt(text, nameReading(text, breaks, names, most)); }));
+    views.forEach(function (x) {
+      var view = x[0], src = x[1], spans = [], m, re = new RegExp(NAME_WORD.source, 'gu');
+      if (single) { while ((m = re.exec(view)) !== null) if (names[key(m[0])]) spans.push([m.index, m.index + m[0].length]); }
+      else spans = nameSpans(view, pairs);
+      spans.forEach(function (sp) { for (var p = sp[0]; p < sp[1]; p++) if (src[p] >= 0) { marked[src[p]] = true; any = true; } });
+    });
+    if (!any) return text;
+    var out = '', n = 0, k = 0;
+    while (k < text.length) {
+      if (marked[k]) { while (marked[k]) k++; out += '[name]'; n++; }
+      else { out += text[k]; k++; }
+    }
+    counts.names = (counts.names || 0) + n;
+    return out;
+  }
+  /* Where pat matches text in any of its readings (see readings), as spans of text in order, from the end of the
+     match's first group with keep (a label stays before the name it replaces), and as one span where matches found in
+     different readings overlap. */
+  function eachWay(pat, text, breaks, keep) {
+    var views = breaks.length ? readings(text, breaks) : [[text, null]], found = [];
+    views.forEach(function (x) {
+      var view = x[0], src = x[1], m, re = new RegExp(pat.source, pat.flags.indexOf('g') < 0 ? pat.flags + 'g' : pat.flags);
+      while ((m = re.exec(view)) !== null) {
+        if (m[0] === '') { re.lastIndex++; continue; }
+        var a = keep ? m.index + m[1].length : m.index, e = m.index + m[0].length;
+        if (!src) { found.push([a, e]); continue; }
+        var first = -1, last = -1;
+        for (var p = a; p < e; p++) if (src[p] >= 0) { if (first < 0) first = src[p]; last = src[p]; }
+        if (first >= 0) found.push([first, last + 1]);
+      }
+    });
+    if (!breaks.length) return found;
+    found.sort(function (x, y) { return x[0] - y[0] || x[1] - y[1]; });
+    var spans = [];
+    found.forEach(function (x) {
+      if (spans.length && x[0] < spans[spans.length - 1][1]) spans[spans.length - 1][1] = Math.max(x[1], spans[spans.length - 1][1]);
+      else spans.push([x[0], x[1]]);
+    });
+    return spans;
+  }
+  /* text with each of spans (in order, apart) replaced by repl, and breaks moved to fit: one inside a span goes with it. */
+  function putIn(text, breaks, spans, repl) {
+    var out = '', at = 0, moved = [], k = 0, shift = 0;
+    spans.forEach(function (x) { out += text.slice(at, x[0]) + repl; at = x[1]; });
+    out += text.slice(at);
+    breaks.forEach(function (b) {
+      while (k < spans.length && spans[k][1] <= b) { shift += repl.length - (spans[k][1] - spans[k][0]); k++; }
+      if (k === spans.length || b <= spans[k][0]) moved.push(b + shift);
+    });
+    return [out, moved];
+  }
+  /* A kept cell with any date, phone, email, link or long number inside it replaced, and capitalized words after a
+     person label and a colon; see the script's scrub. Where characters that show nothing were taken out of the cell
+     (its third part, from hiddenBreaks), each rule but the name rules reads it in each of its readings (see readings
+     and eachWay). The name rules read it as it is, and hiddenNames reads it the other ways afterwards. Returns the text
+     and those offsets, moved to fit it. */
+  function scrub(cell, counts, amounts, names, runs, short, streets) {
+    var text = cell[0], breaks = cell.length > 2 ? cell[2] : [];
+    if (cell[1] !== null) { counts.dates = (counts.dates || 0) + 1; return ['[date]', []]; }
+    /* A plain amount, or any number in an amount column, passes through, unless characters that show nothing were
+       taken out of the cell (it has a third part), since one could have run a number into an amount. */
+    if (!short && cell.length < 3 && (AMOUNT_LIKE.test(text.trim()) || (amounts && NUMBER.test(text.trim())))) return [text, breaks];
+    var rules = INLINE.filter(function (p) { return streets || p[2] !== 'street addresses'; })   /* a code, provider or place cell keeps CT, DR or St */
+      .map(function (p) { return [p[0], p[1], p[2], false]; });
+    rules.push([LABELED, '[name]', 'labeled names', true]);
+    if (short) rules.push([SHORT_NUMBER, '[number]', 'numbers of 4 or 5 digits', true]);
+    rules.forEach(function (r) {
+      var spans = eachWay(r[0], text, breaks, r[3]);
+      if (!spans.length) return;
+      var x = putIn(text, breaks, spans, r[1]);
+      text = x[0]; breaks = x[1];
+      counts[r[2]] = (counts[r[2]] || 0) + spans.length;
+    });
+    if (names) {
+      var n = 0, finds = [function (t) {
+        var out = [], m, re = new RegExp(NAME_WORD.source, 'gu');
+        while ((m = re.exec(t)) !== null) if (names[key(m[0])]) out.push([m.index, m.index + m[0].length]);
+        return out;
+      }];
+      if (runs) finds.push(function (t) { return eachWay(NAME_RUN, t, [], true); }, capitalSpans);
+      finds.forEach(function (find) {
+        var spans = find(text);
+        if (!spans.length) return;
+        var x = putIn(text, breaks, spans, '[name]');
+        text = x[0]; breaks = x[1]; n += spans.length;
+      });
+      if (n) counts.names = (counts.names || 0) + n;
+    }
+    return [text, breaks];
   }
   function pad(n, w) { n = String(n); while (n.length < w) n = '0' + n; return n; }
   function fmt(n) { return n.toLocaleString('en-US'); }
@@ -752,11 +947,22 @@ ul.plain li{margin:0 0 10px}
   function run(filename, u8, overrides, seed) {
     overrides = overrides || {};
     var base = filename.split(/[\\/]/).pop(), stem = safeLabel(base.replace(/\.(csv|xlsx|txt)$/i, ''));
-    var read = Promise.resolve().then(function () { return u8[0] === 0x50 && u8[1] === 0x4B ? readXlsx(u8) : { rows: readCsv(u8), sheet: null }; });
+    /* A file the reader can't read stops with UNREADABLE, which quotes nothing from it. */
+    var read = Promise.resolve().then(function () {
+      if (!(u8[0] === 0x50 && u8[1] === 0x4B)) return { rows: readCsv(u8), sheet: null };
+      return Promise.resolve().then(function () { return readXlsx(u8); }).catch(function () { throw new Error(UNREADABLE); });
+    });
     return read.then(function (got) {
-      var rows = got.rows, sheet = got.sheet;
-      if (!rows.length) throw new Error('the file has no rows');
+      var rows = got.rows.map(function (r) {   /* a cell that had characters that show nothing taken out carries, third, where those between two others sat */
+        return r.map(function (c) { var t = clean(c[0]), b = t !== c[0] ? hiddenBreaks(c[0]) : []; return b.length || HIDDEN_RUN.test(c[0]) ? [t, c[1], b] : [t, c[1]]; });
+      }), sheet = got.sheet;
+      if (!rows.length) throw new Error(NO_ROWS);
       var h = findHeader(rows), width = rows.reduce(function (m, r) { return Math.max(m, r.length); }, 0);
+      if (sheet === null) {   /* a CSV cell has no column letter, so a comma left unquoted shifts the rest of its row */
+        for (var k = h + 1; k < rows.length; k++) {
+          if (rows[k].slice(rows[h].length).some(function (c) { return !isBlank(c); })) throw new Error(extraCells(k + 1));
+        }
+      }
       var headers = [], seen = Object.create(null);
       for (var i = 0; i < width; i++) {
         var name = i < rows[h].length ? rows[h][i][0].trim() : '';
@@ -766,6 +972,10 @@ ul.plain li{margin:0 0 10px}
       }
       var body = rows.slice(h + 1).map(function (r) { r = r.slice(); while (r.length < width) r.push(['', null]); return r; })
         .filter(function (r) { return !r.every(isBlank); });
+      var head = trimmed(rows[h]).join('\u0000'), headLen = trimmed(rows[h]).length;
+      function isCopy(r) { var t = trimmed(r); return t.length === headLen && t.join('\u0000') === head; }   /* the header printed again on a later page */
+      var copies = body.filter(isCopy).length;
+      body = body.filter(function (r) { return !isCopy(r); });
       var main = mainColumns(body), lines = body.filter(function (r) { return dataRow(r, main); }), codes = [], dates = [];
       headers.forEach(function (n, i) {
         if (classify(n)[0] === 'code') codes.push(i);
@@ -813,7 +1023,7 @@ ul.plain li{margin:0 0 10px}
       cols.forEach(function (c) {
         if (c.action !== 'code') return;
         var distinct = [], known = {};
-        body.forEach(function (r) { var v = r[c.i][0].trim(); if (v && !Object.prototype.hasOwnProperty.call(known, v)) { known[v] = 1; distinct.push(v); } });
+        body.forEach(function (r) { var v = codeValue(r[c.i][0]); if (v && !Object.prototype.hasOwnProperty.call(known, v)) { known[v] = 1; distinct.push(v); } });
         var w = Math.max(4, String(distinct.length).length);
         var prefix = PREFIXES[prefixAt % PREFIXES.length] + (prefixAt < PREFIXES.length ? '' : String(Math.floor(prefixAt / PREFIXES.length)));
         prefixAt++;
@@ -832,16 +1042,19 @@ ul.plain li{margin:0 0 10px}
       var inline = {}, missingDays = 0, unreadable = {}, outRows = [];
       var firstCode = cols.filter(function (c) { return c.action === 'code'; })[0] || null;
       var nameCols = cols.filter(function (c) { return c.named; }).map(function (c) { return c.i; });
-      var names = Object.create(null), pairs = Object.create(null), anyPair = false;   /* every name in the file, not only the row's own */
+      var names = Object.create(null), pairs = Object.create(null), anyPair = false, anyName = false;   /* every name in the file, not only the row's own */
       body.forEach(function (r) {
         var ws = [], every = [];   /* First Name and Last Name pair up across columns */
         nameCols.forEach(function (i) {
-          wordsOf(r[i][0]).forEach(function (w) { if (len(w) >= 2) { names[w] = 1; every.push(w); } });
-          countedWords(r[i][0]).forEach(function (w) { ws.push(w); });
+          cellTexts(r[i]).forEach(function (t) {   /* a cell with characters that show nothing, each way */
+            wordsOf(t).forEach(function (w) { if (len(w) >= 2) { names[w] = 1; anyName = true; every.push(w); } });
+            countedWords(t).forEach(function (w) { ws.push(w); });
+          });
         });
-        if (uniq(ws).length >= 2) ws.forEach(function (a) { ws.forEach(function (b) { if (a !== b) { pairs[a + '\u0000' + b] = 1; anyPair = true; } }); });
-        else every.forEach(function (a) {   /* too few counted words (Van Zorvia): pair all but two joining words */
-          every.forEach(function (b) { if (a !== b && !(CONNECTORS[a] && CONNECTORS[b])) { pairs[a + '\u0000' + b] = 1; anyPair = true; } });
+        var u = uniq(ws), allWords = uniq(every);   /* each distinct word once, so a long cell stays quick */
+        if (u.length >= 2) u.forEach(function (a) { u.forEach(function (b) { if (a !== b) { pairs[a + '\u0000' + b] = 1; anyPair = true; } }); });
+        else allWords.forEach(function (a) {   /* too few counted words (Van Zorvia): pair all but two joining words */
+          allWords.forEach(function (b) { if (a !== b && !(CONNECTORS[a] && CONNECTORS[b])) { pairs[a + '\u0000' + b] = 1; anyPair = true; } });
         });
       });
       body.forEach(function (r, idx) {
@@ -849,7 +1062,7 @@ ul.plain li{margin:0 0 10px}
         cols.forEach(function (c) {
           var cell = r[c.i], a = c.action, v = cell[0];
           if (a === 'drop') return;
-          if (a === 'code') v = Object.prototype.hasOwnProperty.call(c.map, v.trim()) ? c.map[v.trim()] : '';
+          if (a === 'code') v = Object.prototype.hasOwnProperty.call(c.map, codeValue(v)) ? c.map[codeValue(v)] : '';
           else if (a === 'year') {
             var d = parseDate(cell);
             if (d === null && !isBlank(cell)) unreadable[c.name] = (unreadable[c.name] || 0) + 1;
@@ -858,9 +1071,14 @@ ul.plain li{margin:0 0 10px}
             var m = cell[1] === null ? /^\s*([0-9]+)/.exec(v) : null;
             v = m ? (parseInt(m[1], 10) > 89 ? '90+' : m[1]) : '';
           } else {
-            v = scrub(cell, inline, c.reason === 'an amount or count', c.scan ? names : null, c.runs, c.scan, c.scan || c.payer);
+            var x = scrub(cell, inline, c.reason === 'an amount or count', c.scan ? names : null, c.runs, c.scan, c.scan || c.payer);
+            v = x[0];
+            if (x[1].length && (c.scan ? anyName : anyPair)) v = hiddenNames(v, x[1], pairs, names, c.scan, inline);
             if (!c.scan && anyPair) v = fullNames(v, pairs, inline);
-            if (c.payer) v = selfPay(v, inline);
+            if (c.payer) {
+              var lb = cell.length > 2 && cell[1] === null ? letterBreaks(cell[0], cell[2]) : [];
+              v = selfPay(v, inline, lb.length ? readings(cell[0], lb).slice(1).map(function (y) { return y[0]; }) : []);
+            }
             if (c.codes) v = codesOnly(v, inline);
           }
           out.push(v);
@@ -869,7 +1087,7 @@ ul.plain li{margin:0 0 10px}
           var a = parseDate(r[svc.i]), b = parseDate(r[pay.i]);
           if (a !== null && b !== null) out.push(String(b - a)); else { out.push(''); missingDays++; }
         }
-        var rank = firstCode ? (Object.prototype.hasOwnProperty.call(firstCode.rank, r[firstCode.i][0].trim()) ? firstCode.rank[r[firstCode.i][0].trim()] : -1) : null;
+        var rank = firstCode ? (Object.prototype.hasOwnProperty.call(firstCode.rank, codeValue(r[firstCode.i][0])) ? firstCode.rank[codeValue(r[firstCode.i][0])] : -1) : null;
         outRows.push([rank, idx, out]);
       });
       if (firstCode) outRows.sort(function (x, y) { return x[0] - y[0] || x[1] - y[1]; });
@@ -879,7 +1097,7 @@ ul.plain li{margin:0 0 10px}
       keyRows.sort(function (x, y) { return x[0] < y[0] ? -1 : x[0] > y[0] ? 1 : x[2] < y[2] ? -1 : x[2] > y[2] ? 1 : 0; });
       var files = {};
       files[stem + '-deidentified.csv'] = toCsv([outHeaders].concat(outRows.map(function (o) { return o[2]; })));
-      files[stem + '-deid-record.txt'] = record(sheet, h, footers, body, cols, derived, missingDays, inline, unreadable);
+      files[stem + '-deid-record.txt'] = record(sheet, h, footers, copies, body, cols, derived, missingDays, inline, unreadable);
       files[stem + '-visit-code-key.csv'] = toCsv([['column', 'original value', 'visit code']].concat(keyRows));
       return { files: files, cols: cols, rows: body.length };
     });
@@ -893,15 +1111,16 @@ ul.plain li{margin:0 0 10px}
   }
   function plural(n, one, many) { return fmt(n) + ' ' + (n === 1 ? one : (many || one + 's')); }
 
-  function record(sheet, h, footers, body, cols, derived, missingDays, inline, unreadable) {
+  function record(sheet, h, footers, copies, body, cols, derived, missingDays, inline, unreadable) {
     var hasNames = cols.some(function (c) { return c.named; });
     var L = ['De-identification record', '',
       'Tool: Serious AI de-identifier v' + VERSION + '. It runs on the computer it is opened on, and nothing is uploaded.',
       'Method: HIPAA Safe Harbor, 45 CFR 164.514(b)(2).',
-      sheet !== null ? 'Input: an Excel (.xlsx) file, its first sheet. The file and sheet names are left out of these files, since ' +
+      sheet !== null ? 'Input: an Excel (.xlsx) file, its first visible sheet. The file and sheet names are left out of these files, since ' +
         'either can hold a patient\'s name.' : 'Input: a CSV file. Its name is left out of these files, since a file name can hold a patient\'s name.',
       'Rows: ' + fmt(body.length) + ', under the header row. ' + plural(h, 'row') + ' above it left out (report titles).' +
-        (footers ? ' ' + plural(footers, 'row') + ' under it left out (' + FOOTER + ').' : ''),
+        (footers ? ' ' + plural(footers, 'row') + ' under it left out (' + FOOTER + ').' : '') +
+        (copies ? ' ' + plural(copies, 'copy', 'copies') + ' of the header row left out (the header printed again further down).' : ''),
       '', 'Column by column'];
     cols.forEach(function (c) {
       var a = c.action, n = c.name, line;
