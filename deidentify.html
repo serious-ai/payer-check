@@ -505,22 +505,35 @@ ul.plain li{margin:0 0 10px}
      file wrapped at a fixed width has line breaks inside its segments, so when the terminator isn't a line break, line
      breaks are taken out first. A file that holds another transaction (an 837 claim, say), or a second 835 written with
      other separators, stops. */
-  function read835(text) {
-    var t = lstrip(text), el = t[3], at = 3;
+  /* The element separator, component separator and segment terminator of the ISA at t.slice(start), or null when they
+     can't be read. A line break before the component separator, or between it and the terminator, is a wrap. A line
+     break after it ends the ISA when a segment (or nothing) follows it. */
+  function x12Seps(t, start) {
+    var el = t.charAt(start + 3), at = start + 3;
     for (var n = 0; n < 15; n++) {   /* the sixteenth separator, wherever the ISA's padding puts it */
-      at = t.indexOf(el, at + 1);
-      if (at < 0) throw new Error(X12_UNREADABLE);
+      at = el ? t.indexOf(el, at + 1) : -1;
+      if (at < 0) return null;
     }
     var k = at + 1;
-    while (t.charAt(k) === '\r' || t.charAt(k) === '\n') k++;   /* a line break before the component separator is a wrap */
+    while (t.charAt(k) === '\r' || t.charAt(k) === '\n') k++;
     var cm = t.charAt(k), j = k + 1;
     while (t.charAt(j) === '\r' || t.charAt(j) === '\n') j++;
-    /* A line break after the component separator ends the ISA when a segment (or nothing) follows it. Otherwise the
-       file is wrapped there, and the terminator is the character after the break. */
     var term = j > k + 1 && !/^[^A-Za-z]/.test(t.charAt(j)) ? t.charAt(k + 1) : t.charAt(j);
     if (!cm || !term || el === cm || el === term || cm === term || /[A-Za-z0-9 \r\n]|[^\x00-\x7f]/.test(el + cm) ||
-        /[A-Za-z0-9 ]|[^\x00-\x7f]/.test(term)) throw new Error(X12_UNREADABLE);
+        /[A-Za-z0-9 ]|[^\x00-\x7f]/.test(term)) return null;
+    return [el, cm, term];
+  }
+  function read835(text) {
+    var t = lstrip(text), seps = x12Seps(t, 0);
+    if (seps === null) throw new Error(X12_UNREADABLE);
+    var el = seps[0], cm = seps[1], term = seps[2];
     if (term !== '\r' && term !== '\n') t = t.replace(/[\r\n]/g, '');
+    var any = new RegExp(X12_START.source.slice(1), 'g'), m;   /* a later ISA, at the start of a segment or run on from the one before */
+    any.lastIndex = 3;
+    while ((m = any.exec(t)) !== null) {
+      var other = /[A-Za-z]/.test(t.charAt(m.index - 1)) ? seps : x12Seps(t, m.index);
+      if (other === null || other.join('\u0000') !== seps.join('\u0000')) throw new Error(X12_MIXED);   /* written with other separators */
+    }
     var segs = [];
     t.split(term).forEach(function (raw) {
       raw = raw.replace(/^[\r\n\t ]+|[\r\n\t ]+$/g, '');

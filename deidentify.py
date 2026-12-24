@@ -374,6 +374,7 @@ X12_INPUT = ('Input: an X12 835 remittance file (an ERA), read as one line per s
              'none. Its name is left out of these files, since a file name can hold a patient\'s name. Reference numbers '
              '(REF), addresses, contact lines, bank details and provider-level adjustments (PLB) aren\'t read.')
 X12_START = re.compile(r'ISA(?=[\x00-\x7f])([^A-Za-z0-9 \t\r\n])[0-9]{2}\1')     # ISA*00*: the separator, then two digits
+X12_ANY = re.compile(X12_START.pattern)            # searched for after the first ISA, for an 835 joined on
 X12_HEAD = ['Claim #', 'Payer Name', 'Patient Name', 'Member ID', 'Insured Name', 'Insured ID', 'Corrected Name',
             'Payer Claim #', 'Rendering Provider', 'Claim Status', 'Place Of Serv', 'DOS', 'Received Date', 'Check Date',
             'Check #', 'CPT', 'Submitted Code', 'Modifiers', 'Units', 'Billed Amt', 'Pay Amt', 'Alwd Amt', 'Pat Amt']
@@ -404,6 +405,28 @@ def x12_date(s):
     return '%s/%s/%s' % (s[4:6], s[6:8], s[:4]) if re.fullmatch(r'[0-9]{8}', s) else ''
 
 
+def x12_seps(t, start):
+    """The element separator, component separator and segment terminator of the ISA at t[start:], or None when they
+    can't be read. A line break before the component separator, or between it and the terminator, is a wrap. A line
+    break after it ends the ISA when a segment (or nothing) follows it."""
+    el, at = t[start + 3:start + 4], start + 3
+    for _ in range(15):                 # the sixteenth separator, wherever the ISA's padding puts it
+        at = t.find(el, at + 1) if el else -1
+        if at < 0:
+            return None
+    k = at + 1
+    while t[k:k + 1] in ('\r', '\n'):
+        k += 1
+    cm, j = t[k:k + 1], k + 1
+    while t[j:j + 1] in ('\r', '\n'):
+        j += 1
+    term = t[k + 1:k + 2] if j > k + 1 and not re.match(r'[^A-Za-z]', t[j:j + 1]) else t[j:j + 1]
+    if not cm or not term or el in (cm, term) or cm == term or re.search(r'[A-Za-z0-9 \r\n]|[^\x00-\x7f]', el + cm) \
+            or re.search(r'[A-Za-z0-9 ]|[^\x00-\x7f]', term):
+        return None
+    return el, cm, term
+
+
 def read_835(text):
     """The rows of an 835: a header row, then one row per service line. Separators come from the ISA segment: the
     element separator after ISA, and the component separator and segment terminator after its sixteenth element. A
@@ -411,25 +434,15 @@ def read_835(text):
     breaks are taken out first. A file that holds another transaction (an 837 claim, say), or a second 835 written with
     other separators, stops."""
     t = text.lstrip(' \t\r\n')
-    el, at = t[3], 3
-    for _ in range(15):                 # the sixteenth separator, wherever the ISA's padding puts it
-        at = t.find(el, at + 1)
-        if at < 0:
-            raise Stopped(X12_UNREADABLE)
-    k = at + 1
-    while t[k:k + 1] in ('\r', '\n'):   # a line break before the component separator is a wrap
-        k += 1
-    cm, j = t[k:k + 1], k + 1
-    while t[j:j + 1] in ('\r', '\n'):
-        j += 1
-    # A line break after the component separator ends the ISA when a segment (or nothing) follows it. Otherwise the
-    # file is wrapped there, and the terminator is the character after the break.
-    term = t[k + 1:k + 2] if j > k + 1 and not re.match(r'[^A-Za-z]', t[j:j + 1]) else t[j:j + 1]
-    if not cm or not term or el in (cm, term) or cm == term or re.search(r'[A-Za-z0-9 \r\n]|[^\x00-\x7f]', el + cm) \
-            or re.search(r'[A-Za-z0-9 ]|[^\x00-\x7f]', term):
+    seps = x12_seps(t, 0)
+    if seps is None:
         raise Stopped(X12_UNREADABLE)
+    el, cm, term = seps
     if term not in ('\r', '\n'):
         t = t.replace('\r', '').replace('\n', '')
+    for m in X12_ANY.finditer(t, 3):    # a later ISA, at the start of a segment or run on from the one before
+        if not re.match(r'[A-Za-z]', t[m.start() - 1]) and x12_seps(t, m.start()) != seps:
+            raise Stopped(X12_MIXED)    # another interchange, written with other separators
     segs = []
     for raw in t.split(term):
         raw = raw.strip('\r\n\t ')

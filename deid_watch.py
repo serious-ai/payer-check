@@ -205,6 +205,7 @@ def raw_rows(data):
 # payee may be named in the copy, and so may the codes and amounts the copy keeps, so words and values found there
 # are not counted.
 REMIT_START = re.compile(r'[ \t\r\n]*ISA(?P<el>[\x00-\x08\x0b\x0c\x0e-\x1f!-/:-@\[-`{-\x7f])[0-9][0-9](?P=el)')   # ASCII
+LATER_ISA = re.compile(r'(?<![A-Za-z])ISA([\x00-\x08\x0b\x0c\x0e-\x1f!-/:-@\[-`{-\x7f])[0-9][0-9]\1')
 NAMED_OK = {'82', 'PR', 'TT', 'PE'}     # NM1 entity codes the copy may name: the rendering provider, payers, the payee
 KEPT_SEGS = {'SVC', 'CAS', 'AMT', 'QTY', 'LQ', 'MOA', 'MIA'}      # segments whose values the copy may keep
 
@@ -237,21 +238,30 @@ def remit_secrets(data):
     the copy should have, and what doesn't fit one reading of the file (odd): a transaction that isn't an 835, or a
     later ISA with other separators. A value the raw file also holds where the copy may keep it is left out of each."""
     t = remit_text(data).lstrip(' \t\r\n')
-    el = t[3]
-    parts = t.split(el, 16)                             # the ISA's sixteenth element starts the seventeenth part
-    m = re.match(r'[\r\n]*([^\r\n])([\r\n]*)(.?)', parts[16], re.S) if len(parts) == 17 else None
-    if not m or not (m.group(2) or m.group(3)):
+
+    def seps_of(text):
+        """The separators of the ISA text starts with, or None."""
+        parts = text.split(text[3], 16)                 # the ISA's sixteenth element starts the seventeenth part
+        m = re.match(r'[\r\n]*([^\r\n])([\r\n]*)(.?)', parts[16], re.S) if len(parts) == 17 else None
+        if not m or not (m.group(2) or m.group(3)):
+            return None
+        cm, breaks, after = m.groups()                  # a line break before the component separator is a wrap
+        # A line break after it ends the ISA when a segment id or the end of the file comes next. Else the file is
+        # wrapped at a fixed width, and the terminator comes after the break.
+        return text[3], cm, breaks[0] if breaks and (after == '' or after in string.ascii_letters) else after
+    first = seps_of(t)
+    if first is None:
         raise di.Stopped(di.X12_UNREADABLE)
-    cm, breaks, after = m.groups()                      # a line break before the component separator is a wrap
-    # A line break after it ends the ISA when a segment id or the end of the file comes next. Else the file is
-    # wrapped at a fixed width, the terminator comes after the break, and every line break is taken out.
-    term = breaks[0] if breaks and (after == '' or after in string.ascii_letters) else after
+    el, cm, term = first
     if term not in ('\r', '\n'):
-        t = re.sub(r'[\r\n]', '', t)
+        t = re.sub(r'[\r\n]', '', t)                    # wrapped: every line break is taken out
     pieces = [x.strip(' \t\r\n') for x in t.split(term)]
     segs = [[e.split(cm) for e in x.split(el)] for x in pieces if x]
-    odd = sum(1 for x in pieces if x.startswith('ISA') and len(x) > 3 and not x[3].isalnum()
-              and (x[3] != el or x.count(el) != 16 or not x.endswith(el + cm)))
+    # A later ISA must be written the same way: one that starts a segment, and one anywhere, run on from the segment
+    # before. Each way finds the same ISA at a segment's start, so the larger count is how many.
+    odd = max(sum(1 for x in pieces if x.startswith('ISA') and len(x) > 3 and not x[3].isalnum()
+                  and (x[3] != el or x.count(el) != 16 or not x.endswith(el + cm))),
+              sum(1 for m in LATER_ISA.finditer(t, 3) if seps_of(t[m.start():]) != first))
 
     def val(seg, i):
         return seg[i] if i < len(seg) else []
@@ -650,7 +660,8 @@ def leak_check(name, data, deid_csv, record=None, seed=None, visit_map=None):
         vals = [o[j].strip() for o in orows if j < len(o) and o[j].strip()]
         if len(vals) < 20 or amount_header(h):
             continue
-        proc = bool(set(header_words(h)) & PROC_WORDS)
+        ws = set(header_words(h))                       # CPT, Proc Code, HCPCS: no other word
+        proc = bool(ws & PROC_WORDS) and ws <= PROC_WORDS | {'code', 'codes', 'cd', 'cds'}
         idlike = [v for v in vals if re.fullmatch(r'[A-Za-z]{0,3}-?[0-9]{5,}', v) and not CODE_VALUE.match(v)
                   and v not in codes and not (proc and re.fullmatch(r'[0-9]{5}', v))]
         if len(idlike) >= 0.5 * len(vals) and len(set(idlike)) >= 0.3 * len(idlike):

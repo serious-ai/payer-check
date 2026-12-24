@@ -1995,6 +1995,25 @@ def test_two_835s_joined_with_other_separators_stop(el, cm, term):
     assert str(e.value) == di.X12_MIXED and di.stop_text(e.value) == di.X12_MIXED
 
 
+def test_a_later_835_run_on_from_the_one_before_or_after_a_stray_character_stops():
+    run_on = remit(ONE_CLAIM, term='\n')[:-1] + remit(ONE_CLAIM, '|', ':', '~')     # no line break after the first IEA
+    after_bom = remit(ONE_CLAIM) + '\ufeff'.encode() + remit(ONE_CLAIM, '|', '>', '~\n')
+    for data in (run_on, after_bom):
+        with pytest.raises(di.Stopped) as e:
+            di.run('remit.835', data, None, 7)
+        assert str(e.value) == di.X12_MIXED
+    one = table(pick(di.run('remit.835', remit(ONE_CLAIM), None, 7), '-deidentified.csv'))
+    for data in (remit(ONE_CLAIM)[:-2] + remit(ONE_CLAIM), remit(ONE_CLAIM) + '\ufeff'.encode() + remit(ONE_CLAIM)):
+        two = table(pick(di.run('remit.835', data, None, 7), '-deidentified.csv'))    # the same separators read on
+        assert len(two) - 1 == 2 * (len(one) - 1)
+
+
+def test_a_name_ending_in_isa_is_not_a_later_835():
+    segs = [x.replace('*OSWIN*T', '*LISA*12') for x in ONE_CLAIM]
+    out = table(pick(di.run('remit.835', remit(segs), None, 7), '-deidentified.csv'))
+    assert len(out) == 4
+
+
 def test_a_service_line_with_no_units_counts_one():
     out = table(pick(di.run('remit.835', remit(ONE_CLAIM[:3] + ['SVC*HC:99213*100*80', 'SVC*HC:36415*10*5**0']), None, 7),
                      '-deidentified.csv'))
@@ -2023,7 +2042,10 @@ REMIT_SHAPES = {'835-sample': lambda: (SAMPLE_835.name, SAMPLE_835.read_bytes())
                 '835-wrapped-80': lambda: ('remit.edi', wrapped(SAMPLE_835.read_bytes().replace(b'~\n', b'~'), 80)),
                 '835-wrapped-isa': lambda: ('remit.edi', wrapped(remit(ONE_CLAIM, term='~'), 105, '\n')),
                 '835-joined': lambda: ('remit.835', remit(ONE_CLAIM) + SAMPLE_835.read_bytes()),
-                '835-no-units': lambda: ('remit.835', remit(ONE_CLAIM[:3] + ['SVC*HC:99213*100*80']))}
+                '835-no-units': lambda: ('remit.835', remit(ONE_CLAIM[:3] + ['SVC*HC:99213*100*80'])),
+                '835-joined-run-on': lambda: ('remit.835', remit(ONE_CLAIM)[:-2] + remit(ONE_CLAIM)),
+                '835-joined-after-bom': lambda: ('remit.835', remit(ONE_CLAIM) + '\ufeff'.encode() + SAMPLE_835.read_bytes()),
+                '835-name-lisa': lambda: ('remit.835', remit([x.replace('*OSWIN*T', '*LISA*12') for x in ONE_CLAIM]))}
 
 
 @pytest.mark.parametrize('case', list(REMIT_SHAPES))
@@ -2041,7 +2063,9 @@ def test_page_matches_script_on_835_files(browser, case):
 STOP_SHAPES = {'damaged': (b'ISA*00*  *00', di.X12_UNREADABLE),
                'cut-after-isa16': (b'ISA*00*0*0*0*0*0*0*0*0*0*0*0*0*0*0*:', di.X12_UNREADABLE),
                'an-837': ((remit([]).decode().split('~')[0] + '~' + '~'.join(CLAIM_837) + '~').encode(), di.X12_NOT_835),
-               'joined-other-separators': (remit(ONE_CLAIM) + remit(ONE_CLAIM, '|', '>', '\n'), di.X12_MIXED)}
+               'joined-other-separators': (remit(ONE_CLAIM) + remit(ONE_CLAIM, '|', '>', '\n'), di.X12_MIXED),
+               'joined-run-on': (remit(ONE_CLAIM, term='\n')[:-1] + remit(ONE_CLAIM, '|', ':', '~'), di.X12_MIXED),
+               'joined-after-bom': (remit(ONE_CLAIM) + '\ufeff'.encode() + remit(ONE_CLAIM, '|', '>', '~\n'), di.X12_MIXED)}
 
 
 @pytest.mark.parametrize('case', list(STOP_SHAPES))

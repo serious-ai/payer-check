@@ -1254,6 +1254,31 @@ def test_two_835s_joined_with_other_separators_are_blocked(box):
     assert 'more than one 835 joined together' in text
 
 
+def test_a_later_835_run_on_from_the_one_before_is_blocked(box):
+    box['gate'].write_text('armed\n')
+    f = drop(box, name='remit.835', data=remit835(claim(1), term='\n')[:-1] + remit835(claim(2), '|', ':', '~'))
+    (res,) = dw.run_once(box, seed=3)
+    assert res[0] is False and not f.exists()
+    text = next(p for p in box['outbox'].iterdir() if p.name.endswith('-BLOCKED.txt')).read_text()
+    assert 'more than one 835 joined together' in text
+
+
+def test_an_835_reader_that_drops_a_run_on_835_is_caught(monkeypatch):
+    real = di.read_835
+
+    def reader(text):
+        try:
+            return real(text)
+        except di.Stopped:
+            return real(text[:text.index('ISA', 3)])   # only what comes before the second ISA
+    monkeypatch.setattr(di, 'read_835', reader)
+    for data in (remit835(claim(1), term='\n')[:-1] + remit835(claim(2), '|', ':', '~'),
+                 remit835(claim(1)) + '\ufeff'.encode() + remit835(claim(2), '|', '>', '~\n')):
+        ok, lines = dw.leak_check('remit.835', data, remit_copy(data))
+        assert not ok and failed(lines) == \
+            ["FAIL (1)  remittance file: every transaction is an 835, and every ISA has the first one's separators"]
+
+
 def test_two_835s_joined_with_the_same_separators_pass():
     data = remit835(claim(1)) + remit835(claim(2))
     ok, lines = dw.leak_check('remit.835', data, remit_copy(data))
@@ -1336,10 +1361,10 @@ def test_a_small_835_with_varied_procedure_codes_passes():
     assert any('identifiers: no kept column' in l and l.startswith('PASS') for l in lines)
 
 
-def check6(header):
+def check6(header, codes=True):
     text = 'Payer Name,DOS,%s,Pay Amt\n' % header + ''.join(
         'SAMPLE PLAN A,03/%02d/2026,%s,82.00\n' % (n % 28 + 1, v)
-        for n, v in enumerate([EIGHT_CODES[n % 8] for n in range(24)] if header == 'CPT' else [str(44100 + n) for n in range(24)]))
+        for n, v in enumerate([EIGHT_CODES[n % 8] for n in range(24)] if codes else [str(44100 + n) for n in range(24)]))
     data = text.encode()
     copy = text.replace(',03/', ',').replace('/2026,', ',')     # dates cut to a year by hand, every other cell kept
     copy = '\r\n'.join(l if k == 0 else re.sub(r',[0-9]{2},', ',2026,', l, count=1) for k, l in enumerate(copy.splitlines())) + '\r\n'
@@ -1347,5 +1372,7 @@ def check6(header):
 
 
 def test_five_digit_codes_count_as_codes_only_under_a_procedure_header():
-    assert check6('CPT').startswith('PASS')
-    assert check6('Ref No').startswith('FAIL')       # the same shape under another header is still a list of numbers
+    for header in ('CPT', 'CPT Code', 'Proc Code', 'Procedure Code', 'HCPCS'):
+        assert check6(header).startswith('PASS'), header
+    for header in ('Procedure Record', 'CPT Acct No', 'Ref No'):   # record numbers under a header with another word
+        assert check6(header, codes=False).startswith('FAIL'), header
