@@ -1047,7 +1047,7 @@ def test_a_visit_number_saved_as_an_amount_is_caught_when_it_reappears():
 
 
 def test_amounts_in_a_column_the_copy_keeps_still_pass_when_repeated():
-    """The same amount in a dropped amount column and a kept one is not a leak."""
+    """The same amount in a dropped amount column and a kept one is not a leak: kept values of data lines never count."""
     lines = ['Enc#,DOS,Payer Name,CPT,Pay Amt,Adj Amt'] + ['%d,03/%02d/2026,SAMPLE PLAN A,99214,%d.00,%d.00' % (
         95001 + n, n + 1, 80 + n, 81 + n) for n in range(12)]
     data = ('\n'.join(lines) + '\n').encode()
@@ -1056,3 +1056,22 @@ def test_amounts_in_a_column_the_copy_keeps_still_pass_when_repeated():
     assert 'Adj Amt' not in deid.split('\r\n')[0]
     ok, out = dw.leak_check('report.csv', data, deid)
     assert ok, failed(out)
+
+
+def test_a_number_saved_as_an_amount_in_a_dropped_column_is_caught_and_a_total_line_passes():
+    """The same in a column the copy drops (Legacy), with a total line under the amounts that must not block. Made up."""
+    lines = ['Enc#,DOS,Payer Name,CPT,Pay Amt,Legacy'] + ['%d,03/%02d/2026,SAMPLE PLAN A,99214,82.00,%d.0' % (
+        95001 + n, n + 1, 61001 + n) for n in range(12)] + [',,,,984.00,']
+    data = ('\n'.join(lines) + '\n').encode()
+    deid = next(v for k, v in di.run('report.csv', data, None, 7).items() if k.endswith('-deidentified.csv'))
+    assert 'Legacy' not in deid.split('\r\n')[0]
+    ok, out = dw.leak_check('report.csv', data, deid)
+    assert ok, failed(out)
+    rows = list(csv.reader(io.StringIO(deid, newline='')))
+    for form in ('61005.0', '61005'):
+        planted = [r[:] for r in rows]
+        planted[3][rows[0].index('Payer Name')] += ' REF ' + form
+        buf = io.StringIO()
+        csv.writer(buf, lineterminator='\r\n').writerows(planted)
+        ok, out = dw.leak_check('report.csv', data, buf.getvalue())
+        assert not ok and any('reappear' in l for l in failed(out)), (form, failed(out))
