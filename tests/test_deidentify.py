@@ -730,8 +730,41 @@ def test_a_column_with_anything_but_yes_or_no_still_drops():
     assert 'Still open?' not in out[0]
 
 
+def status_file(cells=None):
+    """Made-up rows with a status column like a billing company's denial report (Open Balance, Not in Ins Aging) and a
+    second status column with mixed case, slashes and a dash. Sample data."""
+    cells = cells or ['Open Balance', 'Not in Ins Aging', 'open balance', '', 'NOT IN INS AGING', 'Open Balance']
+    lines = ['Enc#,DOS,Payer Name,CPT,Billed Amt,Still open?,Worked?']
+    for n, c in enumerate(cells):
+        lines.append('%d,03/%02d/2026,SAMPLE PLAN A,99214,165.00,"%s",%s' % (8800 + n, n + 1, c, ['Paid/Closed', 'Pending', 'Denied - appealed'][n % 3]))
+    return 'status report.csv', ('\n'.join(lines) + '\n').encode()
+
+
+def test_a_status_word_column_stays_and_says_so():
+    name, data = status_file()
+    f = di.run(name, data, None, 5)
+    out, rec = table(pick(f, '-deidentified.csv')), pick(f, '-deid-record.txt')
+    col = lambda h: sorted(r[out[0].index(h)] for r in out[1:])
+    assert col('Still open?') == sorted(['Open Balance', 'Not in Ins Aging', 'open balance', '', 'NOT IN INS AGING', 'Open Balance'])
+    assert col('Worked?') == sorted(['Paid/Closed', 'Pending', 'Denied - appealed'] * 2)
+    assert '- Still open?: kept (status words only, such as Open Balance).' in rec
+    assert '- Worked?: kept (status words only, such as Open Balance).' in rec
+
+
+@pytest.mark.parametrize('cell', ['Open Balance Quorvel', 'Quorvel Priya', 'Paid 3/14', 'Open Balance 805',
+                                  'Not in Ins Aging per Zorvia', 'open open open open open open open', 'Open, Balance',
+                                  'Pat', 'Open Balance (JJ)', 'Pending\u00a0Review'])
+def test_a_status_column_with_any_other_word_drops(cell):
+    name, data = status_file(['Open Balance', 'Not in Ins Aging', cell, 'Open Balance'])
+    f = di.run(name, data, None, 5)
+    out, rec = table(pick(f, '-deidentified.csv')), pick(f, '-deid-record.txt')
+    assert 'Still open?' not in out[0]
+    assert '- Still open?: dropped (not recognized).' in rec
+    assert not re.search(r'Quorvel|Priya|Zorvia|805|3/14|JJ', pick(f, '-deidentified.csv'))
+
 NEW_CASES = {'denial': (denial_file, {}), 'denial-keep': (denial_file, {'Tran Cd': 'keep'}),
-             'denial-hand': (denial_file, {'Rsn Cds/Remarks': 'keep'}),'selfpay': (selfpay_file, {}), 'typed3': (lambda: typed_file(3), {}), 'typed30': (lambda: typed_file(30), {}),
+             'denial-hand': (denial_file, {'Rsn Cds/Remarks': 'keep'}), 'status': (status_file, {}),
+             'status-name': (lambda: status_file(['Open Balance', 'Quorvel Priya']), {}),'selfpay': (selfpay_file, {}), 'typed3': (lambda: typed_file(3), {}), 'typed30': (lambda: typed_file(30), {}),
              'letters': (letters_file, {'Notes': 'keep'}), 'footer': (footer_file, {}),
              'short': (lambda: short_file()[:2], {'Remark': 'keep', 'Payer Name': 'keep'}),
              'second': (second_file, {'Notes': 'keep', 'Emergency': 'keep'}),

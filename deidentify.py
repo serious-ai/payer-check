@@ -99,6 +99,17 @@ CODE_HEAD = W('code codes cd cds carc rarc')                  # beside a reason 
 CODES_ONLY = 'reason or remark codes, other words removed'
 FLAG_VALUES = W('yes no y n true false open closed')        # a column of these alone holds nothing about the patient
 FLAG = 'a yes or no flag'
+# A status column (Still open?: Open Balance, Not in Ins Aging) holds these words alone, up to six, and no digit, so no name
+STATUS_WORDS = W('yes no y n true false open closed not in ins insurance aging aged balance bal paid unpaid pending denied appealed settled active inactive void voided hold on partial full outstanding resolved unresolved due current past submitted rejected accepted billed unbilled none')
+STATUS = 'status words only, such as Open Balance'
+STATUS_CELL = re.compile(r'[A-Za-z]+(?:[ /&-]+[A-Za-z]+){0,5}')
+
+
+def status_cell(v):
+    v = v.strip(' \t\r\n')
+    return bool(STATUS_CELL.fullmatch(v)) and all(w in STATUS_WORDS for w in re.split(r'[ /&-]+', v.lower()))
+
+
 # a claim adjustment or remark code: CO-16, PR 1, OA23, N290, MA130, M15, B7, a bare group code (CO) or number (97)
 # CO-16, PR 1, N290, MA130, B13: a group code, a known prefix (A B D M N P W Y MA) and 1 to 3 digits. Not 94F or F94.
 CODE_TOKEN = re.compile(r'^(?:(?:CO|PR|OA|PI|CR)(?:[-: ]?(?:MA|[ABDMNPWY])?[0-9]{1,3})?|(?:MA|[ABDMNPWY])?[0-9]{1,3})$')
@@ -766,9 +777,9 @@ def run(filename, data, overrides=None, seed=None, visit_map=None):
             elif reason in ('not recognized', 'a date part finer than the year'):
                 reason = 'holds dates of an unknown kind, which could be birth dates (set to Year only if not)'
         if (action, reason) == ('drop', 'not recognized') and filled and all(
-                c[1] is None and c[0].strip(' \t\r\n').lower() in FLAG_VALUES for c in filled):
-            action, reason = 'keep', FLAG
-        if action == 'keep' and reason != CODES_ONLY:
+                c[1] is None and status_cell(c[0]) for c in filled):
+            action, reason = 'keep', FLAG if all(c[0].strip(' \t\r\n').lower() in FLAG_VALUES for c in filled) else STATUS
+        if action == 'keep' and reason not in (CODES_ONLY, FLAG, STATUS):         # a flag or status word is not typed text
             texts = [c[0] for c in filled if not NUMBER.match(c[0].strip())]
             varied = 2 * len(set(texts)) > len(texts)
             names = reason in ('payer or plan details', 'provider details, not the patient')   # their values repeat

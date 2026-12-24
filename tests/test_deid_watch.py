@@ -521,6 +521,23 @@ def test_a_reason_code_report_passes_with_codes_and_flags_kept():
     assert 'Rsn Cds/Remarks' in deid and 'Still open?' in deid and 'Zorvia' not in deid
 
 
+
+def status_rows():
+    lines = ['Enc#,DOS,Payer Name,CPT,Billed Amt,Rsn Cds/Remarks,Rsn Cds/Remarks Desc,Still open?']
+    for n in range(25):
+        lines.append('%d,03/%02d/2026,SAMPLE PLAN A,99214,165.00,CO-16,"Open balance, called Zorvia Quellwright",%s'
+                     % (8700 + n, n % 28 + 1, ['Open Balance', 'Not in Ins Aging'][n % 2]))
+    return ('\n'.join(lines) + '\n').encode()
+
+
+def test_a_status_word_column_passes_the_leak_check_and_the_note_beside_it_goes():
+    data = status_rows()
+    deid = next(v for k, v in di.run('x.csv', data, None, 7).items() if k.endswith('-deidentified.csv'))
+    ok, lines = dw.leak_check('x.csv', data, deid)
+    assert ok, failed(lines)
+    assert 'Not in Ins Aging' in deid and 'Open Balance' in deid
+    assert 'Zorvia' not in deid and 'Quellwright' not in deid and 'called' not in deid
+
 def test_a_word_left_in_a_reason_code_column_is_caught(monkeypatch):
     data = denial_rows()
     monkeypatch.setattr(di, 'codes_only', lambda text, counts: text)

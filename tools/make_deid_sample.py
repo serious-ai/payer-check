@@ -2,7 +2,7 @@
 """Writes the de-identifier's sample: a made-up CPT payment report for a made-up practice, as a CSV and as an
 Excel file with the same rows. Shaped like a practice-management payment export (title rows above the header,
 an encounter number, dates of service and payment), plus the columns a messier export might add (a patient name,
-a member ID, an age, a phone number, free-text notes) so every rule gets exercised. Sample data, every row.
+a member ID, an age, a phone number, free-text notes, a status column of fixed words) so every rule gets exercised. Sample data, every row.
 
     python3 tools/make_deid_sample.py
 """
@@ -13,7 +13,7 @@ from pathlib import Path
 OUT = Path(__file__).resolve().parents[1] / 'sample-data' / 'deid'
 HEADER = ['Enc#', 'Patient Name', 'Payer Name', 'DOS', 'CPT', 'Billed Amt', 'Aprv Amt', 'Alwd Amt', 'Tran Dt',
           'Pay Amt', 'Source', 'Sv It Desc', 'Unit Price', 'Fin Class', 'Enc Referring', 'Member ID', 'Age',
-          'Remark', 'Notes', 'Pt Phone']
+          'Remark', 'Notes', 'Pt Phone', 'Still Open?']
 TITLE = [['Sample Practice: CPT Payment Report 11/21/2025 to 11/20/2026'],
          ['Sample data. Made-up rows for a made-up practice.'], []]
 CODES = [('99213', 'OFFICE O/P EST LOW 20 MIN', 165.00, 92.50), ('99214', 'OFFICE O/P EST MOD 30 MIN', 225.00, 130.10),
@@ -40,7 +40,7 @@ def rows():
                         pay, '%.2f' % paid, 'ERA' if e % 5 else 'Paper', desc, '%.2f' % billed, fin,
                         PROVIDERS[e % 3], 'SMP%07d' % (e * 7919), str(age), rnd.choice(REMARKS),
                         'Sample note %d: pt called on %s about the bill' % (e, pay.strftime('%m/%d/%Y')),
-                        '(805) 555-%04d' % (100 + e)])
+                        '(805) 555-%04d' % (100 + e), 'Open Balance' if paid == 0 else 'Not in Ins Aging'])
     return out
 
 
