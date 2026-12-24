@@ -878,10 +878,12 @@ def put_in(text, breaks, spans, repl):
 def scrub(cell, counts, amounts=False, names=None, runs=True, short=False, streets=False):
     """A kept cell with any date, phone, email, link or long number inside it replaced, and capitalized words after a
     person label and a colon. An Excel date cell becomes [date]. A plain amount passes through, and in an amount column
-    so does any number. With streets (a column kept by hand or a payer column), a street address or PO box becomes
-    [address]. With short (a column kept by hand), numbers of 4 or 5 digits become [number] too. With names (the words
-    of every name in the file's name columns), each of those words becomes [name], and unless runs is False so does a
-    capitalized full name and any other word with a capital in it that doesn't open a sentence. Where characters that
+    so does any number, unless characters that show nothing were taken out of the cell (it has a third part), since one
+    could have run a number into an amount (5125550134<zero-width space>.50). With streets (a column kept by hand or a
+    payer column), a street address or PO box becomes [address]. With short (a column kept by hand), numbers of 4 or 5
+    digits become [number] too. With names (the words of every name in the file's name columns), each of those words
+    becomes [name], and unless runs is False so does a capitalized full name and any other word with a capital in it
+    that doesn't open a sentence. Where characters that
     show nothing were taken out of the cell (its third part, from hidden_breaks), each rule but the name rules reads
     it every way (see each_way), so one beside a date or inside one can't hide it. The name rules read it as it is,
     where a word that such a character joined to another still has its capital, and hidden_names reads it the other
@@ -890,7 +892,7 @@ def scrub(cell, counts, amounts=False, names=None, runs=True, short=False, stree
     if cell[1] is not None:
         counts['dates'] = counts.get('dates', 0) + 1
         return '[date]', ()
-    if not short and (AMOUNT_LIKE.match(text.strip()) or (amounts and NUMBER.match(text.strip()))):
+    if not short and len(cell) < 3 and (AMOUNT_LIKE.match(text.strip()) or (amounts and NUMBER.match(text.strip()))):
         return text, breaks
     rules = [(pat, repl, what, False) for pat, repl, what in INLINE
              if streets or what != 'street addresses']   # a code, provider or place cell keeps CT, DR or St
@@ -961,9 +963,9 @@ def letter_breaks(text, breaks):
 
 def read_rows(data):
     """(rows, sheet name) from an Excel file, (rows, None) from a CSV, every cell cleaned. A cell that had characters
-    that show nothing taken out from between two others carries their offsets (hidden_breaks) as a third part. A file
-    the reader can't read stops with UNREADABLE, which quotes nothing from it, since a parser's own error can quote a
-    cell."""
+    that show nothing taken out carries, as a third part, the offsets of those taken out from between two others
+    (hidden_breaks), which may be none. A file the reader can't read stops with UNREADABLE, which quotes nothing from
+    it, since a parser's own error can quote a cell."""
     if data[:2] == b'PK':
         try:
             rows, sheet = read_xlsx(data)
@@ -977,7 +979,7 @@ def read_rows(data):
         for v, d in r:
             t = clean(v)
             b = hidden_breaks(v) if t != v else ()
-            row.append((t, d, b) if b else (t, d))
+            row.append((t, d, b) if b or HIDDEN_RUN.search(v) else (t, d))
         out.append(row)
     return out, sheet
 

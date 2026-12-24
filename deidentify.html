@@ -130,7 +130,7 @@ ul.plain li{margin:0 0 10px}
 <div class="num">1</div>
 <div>
 <h3>Choose the report</h3>
-<p>A CSV or Excel (.xlsx) export straight from your billing system, as is. Title rows above the column headers are fine, and so are total and footer lines below the data, which are left out. For an Excel file, the first visible sheet is read. Characters that show nothing are taken out of every cell (control and format characters, such as a zero-width space or a soft hyphen, and the rest of what Unicode lists as default-ignorable), and other kinds of space read as a space. Taken out, such a character could run two words of a name together, or a date or a number into the word beside it, so every rule for kept cells and the name checks read each one both ways, as nothing and as a space. A word run into a name that way can be replaced with it. A CSV that isn't UTF-8 is read as Windows-1252, so its curly quotes, dashes and symbols stay what they are. The saved files are named from a short list of report words (like cpt-payment-report), never from your file's name, which could hold a patient's name.</p>
+<p>A CSV or Excel (.xlsx) export straight from your billing system, as is. Title rows above the column headers are fine, and so are total and footer lines below the data, which are left out. For an Excel file, the first visible sheet is read. Characters that show nothing are taken out of every cell (control and format characters, such as a zero-width space or a soft hyphen, and the rest of what Unicode lists as default-ignorable), and other kinds of space read as a space. Taken out, such a character could run two words of a name together, or a date or a number into the word beside it, so every rule for kept cells and the name checks read each one both ways, as nothing and as a space. A word run into a name that way can be replaced with it, and a cell that held one is never let through as a plain amount, so a number run into an amount that way still gets the rules. A CSV that isn't UTF-8 is read as Windows-1252, so its curly quotes, dashes and symbols stay what they are. The saved files are named from a short list of report words (like cpt-payment-report), never from your file's name, which could hold a patient's name.</p>
 <div class="row">
 <label class="pick btn" for="report-file">Choose the report</label><input id="report-file" type="file" accept=".csv,.xlsx,.txt,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet">
 </div>
@@ -909,7 +909,9 @@ ul.plain li{margin:0 0 10px}
   function scrub(cell, counts, amounts, names, runs, short, streets) {
     var text = cell[0], breaks = cell.length > 2 ? cell[2] : [];
     if (cell[1] !== null) { counts.dates = (counts.dates || 0) + 1; return ['[date]', []]; }
-    if (!short && (AMOUNT_LIKE.test(text.trim()) || (amounts && NUMBER.test(text.trim())))) return [text, breaks];
+    /* A plain amount, or any number in an amount column, passes through, unless characters that show nothing were
+       taken out of the cell (it has a third part), since one could have run a number into an amount. */
+    if (!short && cell.length < 3 && (AMOUNT_LIKE.test(text.trim()) || (amounts && NUMBER.test(text.trim())))) return [text, breaks];
     var rules = INLINE.filter(function (p) { return streets || p[2] !== 'street addresses'; })   /* a code, provider or place cell keeps CT, DR or St */
       .map(function (p) { return [p[0], p[1], p[2], false]; });
     rules.push([LABELED, '[name]', 'labeled names', true]);
@@ -951,8 +953,8 @@ ul.plain li{margin:0 0 10px}
       return Promise.resolve().then(function () { return readXlsx(u8); }).catch(function () { throw new Error(UNREADABLE); });
     });
     return read.then(function (got) {
-      var rows = got.rows.map(function (r) {   /* a cell that had characters that show nothing between two others carries where */
-        return r.map(function (c) { var t = clean(c[0]), b = t !== c[0] ? hiddenBreaks(c[0]) : []; return b.length ? [t, c[1], b] : [t, c[1]]; });
+      var rows = got.rows.map(function (r) {   /* a cell that had characters that show nothing taken out carries, third, where those between two others sat */
+        return r.map(function (c) { var t = clean(c[0]), b = t !== c[0] ? hiddenBreaks(c[0]) : []; return b.length || HIDDEN_RUN.test(c[0]) ? [t, c[1], b] : [t, c[1]]; });
       }), sheet = got.sheet;
       if (!rows.length) throw new Error(NO_ROWS);
       var h = findHeader(rows), width = rows.reduce(function (m, r) { return Math.max(m, r.length); }, 0);

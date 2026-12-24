@@ -48,8 +48,11 @@ def rows():
         age = 92 if e == 7 else rnd.randrange(19, 88)
         for code, desc, billed, allowed in rnd.sample(CODES, rnd.randrange(1, 4)):
             paid = 0.0 if e % 9 == 0 else round(allowed * rnd.choice([1, 1, 1, 0.8]), 2)
+            unit = '%.2f' % billed
+            if e == 13:
+                unit = '2048193\u200b' + unit       # a member number run into the price, a zero-width space between
             out.append([enc, 'SAMPLE PATIENT %02d' % e, payer, dos, code, '%.2f' % billed, '%.2f' % allowed, '%.2f' % allowed,
-                        pay, '%.2f' % paid, 'ERA' if e % 5 else 'Paper', desc, '%.2f' % billed, fin,
+                        pay, '%.2f' % paid, 'ERA' if e % 5 else 'Paper', desc, unit, fin,
                         PROVIDERS[e % 3], 'SMP%07d' % (e * 7919), str(age), rnd.choice(REMARKS),
                         'Sample note %d: pt called on %s about the bill' % (e, pay.strftime('%m/%d/%Y')),
                         '(805) 555-%04d' % (100 + e), 'Open Balance' if paid == 0 else 'Not in Ins Aging'])

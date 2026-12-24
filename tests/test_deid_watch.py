@@ -977,36 +977,45 @@ def test_a_resaved_excel_file_links_with_the_export_it_came_from(box):
 # A character that shows nothing beside a date or a number in a kept cell (7<zero-width space>03/14/1962), or inside
 # and beside one: with the de-identifier reading the cell one way only, the leak check reads the raw cell every way
 # and finds what is left in the copy. Made up.
-BESIDE = ['SAMPLE PLAN A 7\u200b03/14/1962', 'SAMPLE PLAN A DOB\u200bMAR 14 1962', 'SAMPLE PLAN A ID 9\u200b123-45-6789',
-          'SAMPLE PLAN A PH 7\u200b512-555-0134', 'SAMPLE PLAN A 7\u200b03/1\u00ad4/1962']
+BESIDE = [('Payer Name', 'SAMPLE PLAN A 7\u200b03/14/1962'), ('Payer Name', 'SAMPLE PLAN A DOB\u200bMAR 14 1962'),
+          ('Payer Name', 'SAMPLE PLAN A ID 9\u200b123-45-6789'), ('Payer Name', 'SAMPLE PLAN A PH 7\u200b512-555-0134'),
+          ('Payer Name', 'SAMPLE PLAN A 7\u200b03/1\u00ad4/1962'),
+          # a whole cell that reads as an amount only with the character taken out, in a payer and an amount column
+          ('Payer Name', '5125550134\u200b.50'), ('Payer Name', '123456789\u200b0.00'),
+          ('Pay Amt', '2048193\u200b82.00')]
 
 
-def beside_file(cell):
-    lines = ['Enc#,DOS,Payer Name,CPT,Pay Amt'] + ['%d,03/%02d/2026,"%s",99214,82.00' % (
-        9500 + n, n + 1, cell if n % 2 else 'SAMPLE PLAN A') for n in range(12)]
+def beside_file(column, cell):
+    lines = ['Enc#,DOS,Payer Name,CPT,Pay Amt'] + ['%d,03/%02d/2026,"%s",99214,"%s"' % (
+        9500 + n, n + 1, cell if column == 'Payer Name' and n % 2 else 'SAMPLE PLAN A',
+        cell if column == 'Pay Amt' and n % 2 else '82.00') for n in range(12)]
     return 'report.csv', ('\n'.join(lines) + '\n').encode()
 
 
-@pytest.mark.parametrize('cell', BESIDE)
-def test_a_value_beside_a_character_that_shows_nothing_is_caught_by_the_leak_check_alone(cell, monkeypatch):
-    monkeypatch.setattr(di, 'readings', lambda text, breaks: [di.read_at(text, [])])
-    name, data = beside_file(cell)
+# a character that shows nothing at the start or end of a cell that is otherwise an amount
+EDGE = [('Payer Name', '123456789.50\u200b'), ('Pay Amt', '\ufeff204819380.00')]
+
+
+@pytest.mark.parametrize('column,cell', BESIDE + EDGE)
+def test_a_value_beside_a_character_that_shows_nothing_is_caught_by_the_leak_check_alone(column, cell, monkeypatch):
+    monkeypatch.setattr(di, 'HIDDEN_RUN', re.compile('(?!)'))     # the de-identifier no longer notices the character
+    name, data = beside_file(column, cell)
     deid = next(v for k, v in di.run(name, data, None, 7).items() if k.endswith('-deidentified.csv'))
-    assert cell.replace('\u200b', '').replace('\u00ad', '') in deid
+    assert re.sub('[\u200b\u00ad\ufeff]', '', cell) in deid
     ok, lines = dw.leak_check(name, data, deid)
-    assert not ok and [l for l in failed(lines) if 'read every way' in l], failed(lines)
+    assert not ok and [l for l in failed(lines) if 'read both ways' in l], failed(lines)
 
 
-@pytest.mark.parametrize('cell', BESIDE)
-def test_a_value_beside_a_character_that_shows_nothing_passes_once_replaced(cell):
-    name, data = beside_file(cell)
+@pytest.mark.parametrize('column,cell', BESIDE + EDGE + [('Pay Amt', '1,234\u200b.56'), ('Pay Amt', '82.00\u200b')])
+def test_a_value_beside_a_character_that_shows_nothing_passes_once_replaced(column, cell):
+    name, data = beside_file(column, cell)
     deid = next(v for k, v in di.run(name, data, None, 7).items() if k.endswith('-deidentified.csv'))
     ok, lines = dw.leak_check(name, data, deid)
     assert ok, failed(lines)
 
 
 def test_a_cell_with_too_many_characters_that_show_nothing_stops_the_run():
-    """More than the leak check reads every way, in a kept cell or a name cell. Made up."""
+    """More than the leak check will read, in a kept cell or a name cell. Made up."""
     many = '\u200b'.join('SAMPLEPLANA')
     for header, cell in (('Payer Name', 'SAMPLE PLAN A ' + many + ' ' + many + ' ' + many + ' ' + many), ('Patient Name', many * 4)):
         lines = ['Enc#,DOS,Patient Name,Payer Name,CPT,Pay Amt'] + ['%d,03/%02d/2026,%s,%s,99214,82.00' % (
@@ -1015,4 +1024,4 @@ def test_a_cell_with_too_many_characters_that_show_nothing_stops_the_run():
         data = ('\n'.join(lines) + '\n').encode()
         deid = next(v for k, v in di.run('report.csv', data, None, 7).items() if k.endswith('-deidentified.csv'))
         ok, lines = dw.leak_check('report.csv', data, deid)
-        assert not ok and [l for l in failed(lines) if 'every way' in l], (header, failed(lines))
+        assert not ok and [l for l in failed(lines) if 'too many' in l], (header, failed(lines))

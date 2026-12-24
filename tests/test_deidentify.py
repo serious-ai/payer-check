@@ -1742,16 +1742,26 @@ BESIDE = [('SAMPLE PLAN A 7\u200b03/14/1962', 'SAMPLE PLAN A 7[date]'),
           ('SAMPLE PLAN A zenna\u200b@example.com', 'SAMPLE PLAN A [email]'),
           ('SAMPLE PLAN A MBR 1234\u200b567', 'SAMPLE PLAN A MBR [number]'),
           ('Patient: Priya\u200bQuorvel Zed', 'Patient: [name]'),
-          ('CASH\u200bAMBREL', 'Self pay')]
+          ('CASH\u200bAMBREL', 'Self pay'),
+          ('5125550134\u200b.50', '[number].50'),
+          ('123456789\u200b0.00', '[number].00'),
+          ('2048193\u200b82.00', '[number].00'),
+          ('$1,234\u200b.56', '$1,234.56'),
+          ('123456789.50\u200b', '[number].50'),
+          ('\u00ad$1,234.56', '$1,234.56')]
 BESIDE_KEPT = [('ref 1234\u200b5 today', 'ref [number] today'), ('seen 7\u200b03/14/1962', 'seen 7[date]'),
                ('seen today', 'seen today')]
+# An amount column: a cell that held a character that shows nothing is never let through as a plain number.
+BESIDE_AMOUNT = [('82.00', '82.00'), ('2048193\u200b82.00', '[number].00'), ('1,234\u200b.56', '1,234.56'),
+                 ('\ufeff204819380.00', '[number].00'), ('82.00\u200b', '82.00')]
 
 
 def beside_file():
     lines = ['Enc#,Patient Name,DOS,Payer Name,CPT,Pay Amt,Remark']
     for n in range(2 * len(BESIDE)):
-        lines.append('%d,"QUORVEL, PRIYA",03/%02d/2026,"%s",99214,82.00,%s' % (
-            9500 + n, n % 28 + 1, BESIDE[n % len(BESIDE)][0], BESIDE_KEPT[n % len(BESIDE_KEPT)][0]))
+        lines.append('%d,"QUORVEL, PRIYA",03/%02d/2026,"%s",99214,"%s",%s' % (
+            9500 + n, n % 28 + 1, BESIDE[n % len(BESIDE)][0], BESIDE_AMOUNT[n % len(BESIDE_AMOUNT)][0],
+            BESIDE_KEPT[n % len(BESIDE_KEPT)][0]))
     return 'report.csv', ('\n'.join(lines) + '\n').encode()
 
 
@@ -1759,6 +1769,7 @@ def test_a_value_beside_or_inside_a_character_that_shows_nothing_is_still_replac
     out = table(pick(di.run(*beside_file(), {'Remark': 'keep'}, 7), '-deidentified.csv'))
     assert {r[out[0].index('Payer Name')] for r in out[1:]} == {b[1] for b in BESIDE}
     assert {r[out[0].index('Remark')] for r in out[1:]} == {b[1] for b in BESIDE_KEPT}
+    assert {r[out[0].index('Pay Amt')] for r in out[1:]} == {b[1] for b in BESIDE_AMOUNT}
 
 
 def bom_mid_file():
