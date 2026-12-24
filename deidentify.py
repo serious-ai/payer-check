@@ -4,7 +4,9 @@ on the practice's own computer.
 
     python3 deidentify.py "CPT Payment Report.xlsx" --out deidentified
 
-Reads a CSV or an Excel (.xlsx) export (its first visible sheet) and writes three files:
+Reads a CSV or an Excel (.xlsx) export (its first visible sheet), or an X12 835 remittance file (an ERA, read as one
+line per service line under fixed headers, its reference numbers, addresses and bank details never read), and writes
+three files:
   <label>-deidentified.csv     the copy that can be shared
   <label>-deid-record.txt      what was done to every row and column, and the 18 Safe Harbor identifiers checked
   <label>-visit-code-key.csv   original numbers and their visit codes. Keep it at the practice, never send it.
@@ -65,7 +67,7 @@ import argparse, csv, datetime, io, math, re, secrets, sys, unicodedata, zipfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-VERSION = '0.5.2'
+VERSION = '0.5.3'
 
 # ---------- header words ----------
 W = lambda s: set(s.split())
@@ -340,20 +342,245 @@ WINDOWS_1252 = dict(zip(range(0x80, 0xa0), '\u20ac\x81\u201a\u0192\u201e\u2026\u
                                            '\x90\u2018\u2019\u201c\u201d\u2022\u2013\u2014\u02dc\u2122\u0161\u203a\u0153\x9d\u017e\u0178'))
 
 
-def read_csv(data):
-    """Comma-separated text: UTF-16 with its byte order mark (as some Windows tools save a CSV), else UTF-8, else
-    Windows-1252."""
+def decode_text(data):
+    """Text: UTF-16 with its byte order mark (as some Windows tools save a CSV), else UTF-8, else Windows-1252."""
     try:
         if data[:2] in (b'\xff\xfe', b'\xfe\xff'):
-            text = data.decode('utf-16')
-        else:
-            try:
-                text = data.decode('utf-8-sig')
-            except UnicodeDecodeError:
-                text = data.decode('latin-1').translate(WINDOWS_1252)
-        return [[(v, None) for v in r] for r in csv.reader(io.StringIO(text, newline=''))]
-    except (UnicodeDecodeError, csv.Error):
+            return data.decode('utf-16')
+        try:
+            return data.decode('utf-8-sig')
+        except UnicodeDecodeError:
+            return data.decode('latin-1').translate(WINDOWS_1252)
+    except UnicodeDecodeError:
         raise Stopped(UNREADABLE) from None
+
+
+def read_csv(data):
+    """Comma-separated text, decoded as decode_text does."""
+    text = decode_text(data)
+    try:
+        return [[(v, None) for v in r] for r in csv.reader(io.StringIO(text, newline=''))]
+    except csv.Error:
+        raise Stopped(UNREADABLE) from None
+
+
+# ---------- X12 835 remittance files (ERAs) ----------
+# An 835 becomes a table with one line per service line, under fixed headers that the column rules below then handle
+# like any export's: names drop, claim, member and check numbers become codes, dates become the year, amounts and
+# codes stay. A claim with no service lines gives one line. Reference numbers (REF), addresses and provider-level
+# adjustments (PLB) aren't read, so they never reach the copy.
+X12 = ('X12 835',)                  # stands in for the sheet name: the input was an 835
+X12_INPUT = ('Input: an X12 835 remittance file (an ERA), read as one line per service line, or one for a claim with '
+             'none. Its name is left out of these files, since a file name can hold a patient\'s name. Reference numbers '
+             '(REF), addresses, contact lines, bank details and provider-level adjustments (PLB) aren\'t read.')
+X12_START = re.compile(r'ISA(?=[\x00-\x7f])([^A-Za-z0-9 \t\r\n])[0-9]{2}\1')     # ISA*00*: the separator, then two digits
+X12_ANY = re.compile(X12_START.pattern)            # searched for after the first ISA, for an 835 joined on
+X12_HEAD = ['Claim #', 'Payer Name', 'Patient Name', 'Member ID', 'Insured Name', 'Insured ID', 'Corrected Name',
+            'Payer Claim #', 'Rendering Provider', 'Claim Status', 'Place Of Serv', 'DOS', 'Received Date', 'Check Date',
+            'Check #', 'CPT', 'Submitted Code', 'Modifiers', 'Units', 'Billed Amt', 'Pay Amt', 'Alwd Amt', 'Pat Amt']
+X12_TAIL = ['Remark Cds', 'Claim Remark Cds', 'Claim Adj Reason Cds', 'Claim Adj Amt']
+X12_SOMETIMES = {'Insured Name', 'Insured ID', 'Corrected Name', 'Payer Claim #', 'Submitted Code', 'Alwd Amt', 'Pat Amt',
+                 'Remark Cds', 'Claim Remark Cds', 'Claim Adj Reason Cds', 'Claim Adj Amt'}   # left out when no line has one
+
+
+def is_x12(text):
+    return bool(X12_START.match(text.lstrip(' \t\r\n')))
+
+
+def x12_cents(s):
+    """An amount as whole cents, or None. X12 amounts have at most two places."""
+    m = re.fullmatch(r'(-?)([0-9]*)(?:[.]([0-9]{0,2}))?', s)
+    if not m or not (m.group(2) or m.group(3)) or len(m.group(2)) > 12:     # past 12 digits it isn't an amount
+        return None
+    c = int(m.group(2) or '0') * 100 + int(((m.group(3) or '') + '00')[:2])
+    return -c if m.group(1) else c
+
+
+def x12_amount(c):
+    return ('-' if c < 0 else '') + '%d.%02d' % (abs(c) // 100, abs(c) % 100)
+
+
+def x12_date(s):
+    """CCYYMMDD as MM/DD/CCYY, or blank."""
+    return '%s/%s/%s' % (s[4:6], s[6:8], s[:4]) if re.fullmatch(r'[0-9]{8}', s) else ''
+
+
+def x12_seps(t, start):
+    """The element separator, component separator and segment terminator of the ISA at t[start:], or None when they
+    can't be read. A line break before the component separator, or between it and the terminator, is a wrap. A line
+    break after it ends the ISA when a segment (or nothing) follows it."""
+    el, at = t[start + 3:start + 4], start + 3
+    for _ in range(15):                 # the sixteenth separator, wherever the ISA's padding puts it
+        at = t.find(el, at + 1) if el else -1
+        if at < 0:
+            return None
+    k = at + 1
+    while t[k:k + 1] in ('\r', '\n'):
+        k += 1
+    cm, j = t[k:k + 1], k + 1
+    while t[j:j + 1] in ('\r', '\n'):
+        j += 1
+    term = t[k + 1:k + 2] if j > k + 1 and not re.match(r'[^A-Za-z]', t[j:j + 1]) else t[j:j + 1]
+    if not cm or not term or el in (cm, term) or cm == term or re.search(r'[A-Za-z0-9 \r\n]|[^\x00-\x7f]', el + cm) \
+            or re.search(r'[A-Za-z0-9 ]|[^\x00-\x7f]', term):
+        return None
+    return el, cm, term
+
+
+def read_835(text):
+    """The rows of an 835: a header row, then one row per service line. Separators come from the ISA segment: the
+    element separator after ISA, and the component separator and segment terminator after its sixteenth element. A
+    file wrapped at a fixed width has line breaks inside its segments, so when the terminator isn't a line break, line
+    breaks are taken out first. A file that holds another transaction (an 837 claim, say), or a second 835 written with
+    other separators, stops."""
+    t = text.lstrip(' \t\r\n')
+    seps = x12_seps(t, 0)
+    if seps is None:
+        raise Stopped(X12_UNREADABLE)
+    el, cm, term = seps
+    if term not in ('\r', '\n'):
+        t = t.replace('\r', '').replace('\n', '')
+    for m in X12_ANY.finditer(t, 3):    # a later ISA, at the start of a segment or run on from the one before
+        if not re.match(r'[A-Za-z]', t[m.start() - 1]) and x12_seps(t, m.start()) != seps:
+            raise Stopped(X12_MIXED)    # another interchange, written with other separators
+    segs = []
+    for raw in t.split(term):
+        raw = raw.strip('\r\n\t ')
+        if not raw:
+            continue
+        seg = [e.split(cm) for e in raw.split(el)]
+        if raw[:3] == 'ISA' and not re.match(r'[A-Za-z0-9]', raw[3:4]) and \
+                (raw[3:4] != el or len(seg) != 17 or seg[16] != ['', '']):
+            raise Stopped(X12_MIXED)    # another interchange, written with other separators
+        segs.append(seg)
+
+    def v(seg, i, j=1):
+        return seg[i][j - 1].strip(' ') if i < len(seg) and j - 1 < len(seg[i]) else ''
+
+    def person(seg):
+        last, first, middle = v(seg, 3), v(seg, 4), v(seg, 5)
+        if v(seg, 2) == '2' or not first:
+            return last
+        return ('%s, %s %s' % (last, first, middle)).strip(' ')
+
+    rows, slots = [], 1
+    payer = check = pay_date = made = ''
+    claim = line = None
+
+    def end_line():
+        nonlocal line
+        if line is not None:
+            rows.append(line)
+            claim['lines'] += 1
+            line = None
+
+    def end_claim():
+        nonlocal claim
+        end_line()
+        if claim is not None and not claim['lines']:      # a claim with no service lines: its own amounts, one line
+            rows.append(dict(claim_row(), **{'Billed Amt': claim['billed'], 'Pay Amt': claim['paid'],
+                                             'Pat Amt': claim['pat'], 'DOS': claim['dos']}))
+        claim = None
+
+    def claim_row():
+        c = claim
+        return {'Claim #': c['acct'], 'Payer Name': payer, 'Patient Name': c['patient'], 'Member ID': c['member'],
+                'Insured Name': '; '.join(c['insured']), 'Insured ID': '; '.join(c['insured_id']),
+                'Corrected Name': c['corrected'], 'Payer Claim #': c['icn'], 'Rendering Provider': c['provider'],
+                'Claim Status': c['status'], 'Place Of Serv': c['pos'], 'Received Date': c['received'],
+                'Check Date': x12_date(pay_date) or x12_date(made), 'Check #': check,
+                'Claim Remark Cds': ' '.join(c['remarks']), 'Claim Adj Reason Cds': ' '.join(c['adj']),
+                'Claim Adj Amt': x12_amount(c['adj_amt']) if c['adj'] else ''}
+
+    for seg in segs:
+        sid = v(seg, 0)
+        if sid in ('ST', 'SE', 'GE', 'IEA', 'ISA', 'GS'):
+            end_claim()
+            if sid == 'ST':
+                if v(seg, 1) != '835':
+                    raise Stopped(X12_NOT_835)
+                payer = check = pay_date = made = ''
+        elif sid == 'BPR':
+            pay_date = v(seg, 16)
+        elif sid == 'TRN':
+            check = v(seg, 2)
+        elif sid == 'N1' and claim is None and v(seg, 1) == 'PR':
+            payer = v(seg, 2)
+        elif sid == 'DTM' and claim is None:
+            if v(seg, 1) == '405':
+                made = v(seg, 2)
+        elif sid == 'CLP':
+            end_claim()
+            claim = dict(acct=v(seg, 1), status=v(seg, 2), billed=v(seg, 3), paid=v(seg, 4), pat=v(seg, 5),
+                         icn=v(seg, 7), pos=v(seg, 8), patient='', member='', insured=[], insured_id=[], corrected='',
+                         provider='', received='', dos='', remarks=[], adj=[], adj_amt=0, lines=0)
+            claim['row'] = None
+        elif claim is None:
+            continue
+        elif sid in ('LX', 'PLB'):
+            end_claim()
+        elif line is None and sid == 'NM1':
+            who = v(seg, 1)
+            if who == 'QC':
+                claim['patient'], claim['member'] = person(seg), v(seg, 9)
+            elif who in ('IL', 'GB'):
+                if person(seg):
+                    claim['insured'].append(person(seg))
+                if v(seg, 9):
+                    claim['insured_id'].append(v(seg, 9))
+            elif who == '74':
+                claim['corrected'] = person(seg)
+            elif who == '82':
+                claim['provider'] = person(seg)
+        elif line is None and sid == 'DTM':
+            if v(seg, 1) == '050':
+                claim['received'] = x12_date(v(seg, 2))
+            elif v(seg, 1) == '232' and not claim['dos']:
+                claim['dos'] = x12_date(v(seg, 2))
+        elif line is None and sid == 'CAS':
+            for i in range(2, 19, 3):
+                if v(seg, i):
+                    claim['adj'].append('%s-%s' % (v(seg, 1), v(seg, i)))
+                    claim['adj_amt'] += x12_cents(v(seg, i + 1)) or 0
+        elif sid in ('MOA', 'MIA'):
+            for i in ((3, 4, 5, 6, 7) if sid == 'MOA' else (5, 20, 21, 22, 23)):
+                if v(seg, i):
+                    claim['remarks'].append(v(seg, i))
+        elif sid == 'SVC':
+            end_line()
+            if claim['row'] is None:
+                claim['row'] = claim_row()
+            base = claim['row'] if not claim['lines'] else dict(claim['row'], **{'Claim Adj Reason Cds': '',
+                                                                                'Claim Adj Amt': ''})
+            mods = [m for m in (v(seg, 1, j) for j in range(3, 7)) if m]
+            line = dict(base, **{'CPT': v(seg, 1, 2), 'Submitted Code': v(seg, 6, 2), 'Modifiers': ' '.join(mods),
+                                 'Units': v(seg, 5) or '1', 'Billed Amt': v(seg, 2), 'Pay Amt': v(seg, 3), 'DOS': claim['dos'],
+                                 'Alwd Amt': '', 'Pat Amt': '', 'Remark Cds': '', 'adj': []})
+            line['pr'] = None
+        elif line is None:
+            continue
+        elif sid == 'DTM' and v(seg, 1) in ('472', '150'):
+            line['DOS'] = x12_date(v(seg, 2)) or line['DOS']
+        elif sid == 'CAS':
+            for i in range(2, 19, 3):
+                if v(seg, i):
+                    line['adj'].append(('%s-%s' % (v(seg, 1), v(seg, i)), v(seg, i + 1)))
+                    if v(seg, 1) == 'PR':
+                        line['pr'] = (line['pr'] or 0) + (x12_cents(v(seg, i + 1)) or 0)
+            slots = max(slots, len(line['adj']))
+        elif sid == 'AMT' and v(seg, 1) == 'B6':
+            line['Alwd Amt'] = v(seg, 2)
+        elif sid == 'LQ' and v(seg, 1) == 'HE':
+            line['Remark Cds'] = (line['Remark Cds'] + ' ' + v(seg, 2)).strip(' ')
+    end_claim()
+    for r in rows:
+        if r.get('pr') is not None:
+            r['Pat Amt'] = x12_amount(r['pr'])
+        for n, (code, amt) in enumerate(r.get('adj', []), 1):
+            r['Adj Reason Cd %d' % n], r['Adj Amt %d' % n] = code, amt
+    head = X12_HEAD + [h for n in range(1, slots + 1) for h in ('Adj Reason Cd %d' % n, 'Adj Amt %d' % n)] + X12_TAIL
+    head = [h for h in head if h not in X12_SOMETIMES or any(r.get(h) for r in rows)]
+    return [[(h, None) for h in head]] + [[(r.get(h, ''), None) for h in head] for r in rows]
 
 
 BUILTIN_DATE_FMTS = set(range(14, 23)) | set(range(27, 37)) | set(range(45, 48)) | set(range(50, 59))
@@ -507,7 +734,14 @@ UNREADABLE = ("the file couldn't be read as an Excel (.xlsx) or CSV file. It may
 EXTRA_CELLS = ("row %d of the file has more cells than the header row, so its values may sit under the wrong column "
                "names (a comma inside a name or note needs quotes around the value). Export or save the file again "
                "and run it again")
-STOPS = (NO_HEADER, NO_HEADER_FOUND, NO_ROWS, UNREADABLE)
+X12_UNREADABLE = ("the file starts like an 835 remittance file (an ERA), but its first segment (ISA) couldn't be read. "
+                  "It may be damaged or cut off: download it again from the clearinghouse or payer portal, and run it again")
+X12_NOT_835 = ("the file is an X12 file, but not an 835 remittance file (an ERA): it holds another kind of transaction, such "
+               "as a claim (837) or a claim status (277). Download the 835 from the clearinghouse or payer portal, and run "
+               "it again")
+X12_MIXED = ("the file holds more than one 835 joined together, and a later one is written with other separators, so it "
+             "can't be read the same way. Save each 835 as its own file, and run them one at a time")
+STOPS = (NO_HEADER, NO_HEADER_FOUND, NO_ROWS, UNREADABLE, X12_UNREADABLE, X12_NOT_835, X12_MIXED)
 
 
 def stop_text(e):
@@ -972,6 +1206,8 @@ def read_rows(data):
             rows, sheet = read_xlsx(data)
         except Exception:
             raise Stopped(UNREADABLE) from None
+    elif is_x12(decode_text(data)):
+        rows, sheet = read_835(decode_text(data)), X12
     else:
         rows, sheet = read_csv(data), None
     out = []
@@ -1007,7 +1243,7 @@ def parse(data):
     rows, sheet = read_rows(data)
     if not rows:
         raise Stopped(NO_ROWS)
-    h = find_header(rows)
+    h = 0 if sheet is X12 else find_header(rows)
     k = wide_row(rows, h) if sheet is None else None
     if k:
         raise Stopped(EXTRA_CELLS % k)
@@ -1020,6 +1256,8 @@ def parse(data):
         headers.append(name if seen[name] == 1 else '%s (%d)' % (name, seen[name]))
     body = [r + [('', None)] * (width - len(r)) for r in rows[h + 1:]]
     body = [r for r in body if not all(is_blank(c) for c in r)]
+    if sheet is X12:            # every line read from an 835 is a service line: no titles, totals or header copies
+        return sheet, h, headers, body, 0, 0
     head = trimmed(rows[h])
     copies = sum(1 for r in body if trimmed(r) == head)        # the header printed again on a later page
     body = [r for r in body if trimmed(r) != head]
@@ -1072,7 +1310,7 @@ def run(filename, data, overrides=None, seed=None, visit_map=None):
     """Returns {output file name: text}. overrides maps a column header to keep, drop, code or year. visit_map, from
     shared_visit_map, codes the first coded column for several files alike (the watched folder only)."""
     overrides = overrides or {}
-    stem = safe_label(re.sub(r'\.(csv|xlsx|txt)$', '', Path(filename).name, flags=re.I))
+    stem = safe_label(re.sub(r'\.(csv|xlsx|txt|835|edi|era|x12|rmt)$', '', Path(filename).name, flags=re.I))
     sheet, h, headers, body, footers, copies = parse(data)
 
     cols = []
@@ -1235,9 +1473,11 @@ def record(sheet, h, footers, copies, body, cols, derived, missing_days, inline,
     L = ['De-identification record', '',
          'Tool: Serious AI de-identifier v%s. It runs on the computer it is opened on, and nothing is uploaded.' % VERSION,
          'Method: HIPAA Safe Harbor, 45 CFR 164.514(b)(2).',
-         ('Input: an Excel (.xlsx) file, its first visible sheet. The file and sheet names are left out of these files, since '
+         (X12_INPUT if sheet is X12 else
+          'Input: an Excel (.xlsx) file, its first visible sheet. The file and sheet names are left out of these files, since '
           'either can hold a patient\'s name.' if sheet is not None else 'Input: a CSV file. Its name is left out of '
           'these files, since a file name can hold a patient\'s name.'),
+         'Rows: %s, one per service line.' % format(len(body), ',') if sheet is X12 else
          'Rows: %s, under the header row. %s above it left out (report titles).%s%s' % (
              format(len(body), ','), plural(h, 'row'), ' %s under it left out (%s).' % (plural(footers, 'row'), FOOTER)
              if footers else '', ' %s of the header row left out (the header printed again further down).'
@@ -1326,7 +1566,7 @@ def record(sheet, h, footers, copies, body, cols, derived, missing_days, inline,
           + ' Long numbers inside kept text are replaced.',
           '12-13. Vehicle and device identifiers: ' + note(by('vehicle vin plate device serial'), 'none found.'),
           '14-15. Web links and IP addresses: ' + note(by('url website ip'), 'no column found') + ('' if by('url website ip') else '. Any inside kept text are replaced.'),
-          '16-17. Biometric identifiers and photos: ' + note(by('biometric fingerprint face photo picture image'), 'none in a spreadsheet export.'),
+          '16-17. Biometric identifiers and photos: ' + note(by('biometric fingerprint face photo picture image'), 'none in a remittance file.' if sheet is X12 else 'none in a spreadsheet export.'),
           '', 'Columns in the de-identified copy: %s.' % (', '.join(c['name'] for c in kept) or 'none'),
           'Columns dropped: %s.' % (', '.join(c['name'] for c in cols if c['action'] == 'drop') or 'none'),
           '', 'Still the practice\'s call (Safe Harbor\'s second condition, 164.514(b)(2)(ii)): software can\'t know what '

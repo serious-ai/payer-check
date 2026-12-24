@@ -39,7 +39,7 @@ Open the file itself in a browser, choose its sample files and run it. Many agen
 | --- | --- | --- |
 | `payer-check.html` | `sample-data/835` and `sample-data/fee-schedule.csv` | `sample-data/answer-key.json` |
 | `payer-check.html`, anesthesia | `sample-data/anesthesia/835`, `fee-schedule.csv` and `base-units.csv` beside it | `sample-data/anesthesia/answer-key.json` |
-| `deidentify.html` | `sample-data/deid/sample-cpt-payment-report.xlsx` | None. Read the record file |
+| `deidentify.html` | `sample-data/deid/sample-cpt-payment-report.xlsx`, and `sample-data/deid/sample-remit.835` for an 835 change | None. Read the record file |
 | `pnl-normalizer.html` | Every CSV in `sample-data/pnl`, with NPs and PAs set to 5.5 and family name `Samplefam` | `sample-data/pnl/answer-key.json` |
 
 - The payer check's results show the Sample data label. The other two tools don't have one.
@@ -54,7 +54,7 @@ For a demo, open it and press every button. For the hands-off scrub, run it in a
 T=$(mktemp -d) && mkdir -p "$T/root/inbox" && echo test > "$T/root/ARMED" && cp sample-data/deid/sample-cpt-payment-report.csv "$T/root/inbox/" && python3 deid_watch.py run-once --root "$T/root" --outbox "$T/outbox" --settle 0 && ls "$T/outbox"
 ```
 
-Then run it twice more in fresh folders: once with that headerless copy in the inbox, which must leave only a `-BLOCKED.txt` that names the header problem, and once with two copies of the sample under different names moved in together, whose leak-check reports must both say the visit codes are shared.
+For an 835 change, run it once more with `sample-data/deid/sample-remit.835` in the inbox: it must pass, with five `remittance file` checks in the report. Then run it twice more in fresh folders: once with that headerless copy in the inbox, which must leave only a `-BLOCKED.txt` that names the header problem, and once with two copies of the sample under different names moved in together, whose leak-check reports must both say the visit codes are shared.
 
 Always pass `--root` and `--outbox`, and never run the installer to test a change.
 

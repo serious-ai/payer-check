@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Writes the de-identifier's sample: a made-up CPT payment report for a made-up practice, as a CSV and as an
-Excel file with the same rows. Shaped like a practice-management payment export (title rows above the header,
+Excel file with the same rows, and a made-up 835 remittance file (an ERA) from two sample payers. Shaped like a practice-management payment export (title rows above the header,
 an encounter number, dates of service and payment), plus the columns a messier export might add (a patient name,
 a member ID, an age, a phone number, free-text notes, a status column of fixed words, and typed into payer cells two dates, a member number, a group code after a month word and the patient's name with a zero-width space joining its words) so every rule gets exercised. Sample data, every row.
 
@@ -133,9 +133,85 @@ def write_xlsx(data):
     (OUT / 'sample-cpt-payment-report.xlsx').write_bytes(buf.getvalue())
 
 
+# ---------- an 835 remittance file (an ERA) ----------
+# Made-up people whose names share no word with a payer or provider, and the segments a real 835 carries that the
+# copy must never hold: reference numbers (REF), addresses (N3, N4), a contact phone (PER) and bank details (BPR).
+SURNAMES = ['QUELLWRIGHT', 'VANTREE', 'TAVISHOLT', 'AMBREL', 'ORMSBEL', 'KESTRAVEN', 'MIRELLO', 'DUNSAPP',
+            'HOLLIVER', 'PRESKETT', 'CORVANNE', 'LISTWICK']
+GIVEN = ['ZORVIA', 'OSWIN', 'BRAMMEL', 'LISANDRA', 'TEOVAN', 'MAREN', 'CALLOWAY', 'JUNETTE', 'PERRIN', 'ODALYS']
+REMIT_CODES = [('99213', 92.50), ('99214', 130.10), ('99204', 168.40), ('36415', 3.00), ('81003', 2.25)]
+
+
+def remit_text():
+    """Two payments, one per payer, 24 claims: most with one or two service lines, one denied with none, one
+    reversed, one where the payer changed the code, one insured who isn't the patient, one corrected name, a name with
+    a zero-width space inside it and an accented one."""
+    rnd = random.Random(20261224)
+    isa = 'ISA*00*          *00*          *ZZ*SAMPLECLEARING *ZZ*SAMPLEPRACTICE *260515*0900*^*00501*000004417*0*T*:'
+    segs = [isa, 'GS*HP*SAMPLECLEARING*SAMPLEPRACTICE*20260515*0900*4417*X*005010X221A1']
+    claim = 0
+    for st, (payer, paid_on) in enumerate([('SAMPLE PLAN A', '20260515'), ('SAMPLE PLAN B', '20260522')], 1):
+        body = ['ST*835*%04d' % st, 'BPR*I*0*C*ACH*CCP*01*999999992*DA*7712093411*1999999999**01*999999993*DA*8801234556*%s'
+                % paid_on, 'TRN*1*%s*1999999999' % ('SAMPLEEFT%05d' % (40000 + st * 117)), 'DTM*405*%s' % paid_on,
+                'N1*PR*%s' % payer, 'N3*100 SAMPLE PLAZA', 'N4*SAMPLETOWN*CA*93065', 'PER*CX*SAMPLE CLAIMS*TE*8005550134',
+                'N1*PE*SAMPLE PRACTICE*XX*1999999984', 'N3*200 SAMPLE AVENUE', 'N4*SAMPLETOWN*CA*93063', 'LX*1']
+        for k in range(12):
+            claim += 1
+            last, first = SURNAMES[(claim * 5) % len(SURNAMES)], GIVEN[(claim * 7) % len(GIVEN)]
+            if claim == 4:
+                last = 'QUELL\u200bWRIGHT'                 # a zero-width space inside the name
+            if claim == 9:
+                first = 'ZORVIÑA'
+            dos = date(2026, 4, 1) + timedelta(days=rnd.randrange(30))
+            lines = [] if claim == 7 else rnd.sample(REMIT_CODES, 1 + (claim % 3 == 0))
+            status = '4' if claim == 7 else ('22' if claim == 11 else '1')
+            sign = -1 if status == '22' else 1
+            billed = sum(round(a * 1.9, 2) for _, a in lines) or 210.00
+            paid = 0 if status == '4' else sum(a for _, a in lines)
+            pat = 20.00 if status != '4' and claim % 4 == 1 and lines[0][1] > 20 else 0
+            body += ['CLP*SMPENC%05d*%s*%.2f*%.2f*%.2f*12*9911%08d*11*1' % (52000 + claim * 13, status, sign * billed,
+                     sign * (paid - pat), sign * pat, 7700000 + claim * 31)]
+            if claim == 7:
+                body += ['CAS*CO*29*210']
+            body += ['NM1*QC*1*%s*%s*%s***MI*SMPMB%06d' % (last, first, 'T' if claim % 5 == 0 else '', 300000 + claim * 7)]
+            if claim == 5:
+                body += ['NM1*IL*1*%s*%s****MI*SMPMB%06d' % (SURNAMES[1], GIVEN[2], 999000 + claim)]
+            if claim == 6:
+                body += ['NM1*74*1*%s*%s' % (last + 'E', first)]
+            body += ['NM1*82*1*PROVIDER %s*SAMPLE****XX*199999%04d' % (['ONE', 'TWO', 'THREE'][claim % 3], claim),
+                     'REF*1L*SMPGRP%04d' % (claim * 3), 'REF*EA*SMPMRN%06d' % (500000 + claim * 11),
+                     'DTM*050*%s' % (dos + timedelta(days=3)).strftime('%Y%m%d'), 'DTM*232*%s' % dos.strftime('%Y%m%d')]
+            if claim % 6 == 2:
+                body += ['MOA***MA01*N4']
+            for j, (code, allowed) in enumerate(lines):
+                charge = round(allowed * 1.9, 2)
+                share = pat if j == 0 else 0
+                svc = 'SVC*HC:%s%s*%.2f*%.2f**1' % (code, ':25' if code.startswith('992') and len(lines) > 1 else '',
+                                                    sign * charge, sign * (allowed - share))
+                if claim == 8 and j == 0:
+                    svc += '*HC:99215'                      # the payer changed the code
+                body += [svc, 'DTM*472*%s' % dos.strftime('%Y%m%d'),
+                         'CAS*CO*45*%.2f' % (sign * (charge - allowed))]
+                if share:
+                    body += ['CAS*PR*3*%.2f' % (sign * share)]
+                body += ['AMT*B6*%.2f' % (sign * allowed), 'REF*6R*SMPLN%05d' % (claim * 10 + j)]
+                if code == '36415':
+                    body += ['LQ*HE*N130']
+        body += ['PLB*1999999984*20261231*WO:SMPPLB01*-12.00']
+        body += ['SE*%d*%04d' % (len(body) + 1, st)]
+        segs += body
+    segs += ['GE*2*4417', 'IEA*1*000004417']
+    return '~\n'.join(segs) + '~\n'
+
+
+def write_835():
+    (OUT / 'sample-remit.835').write_text(remit_text(), newline='')
+
+
 if __name__ == '__main__':
     OUT.mkdir(parents=True, exist_ok=True)
     data = rows()
     write_csv(data)
     write_xlsx(data)
-    print('Wrote %d sample rows to %s' % (len(data), OUT))
+    write_835()
+    print('Wrote %d sample rows and an 835 to %s' % (len(data), OUT))
